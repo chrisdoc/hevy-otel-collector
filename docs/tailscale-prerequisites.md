@@ -1,0 +1,65 @@
+# Tailscale gateway prerequisites
+
+Promotion must not be approved in the protected `otel-production` environment
+until these external prerequisites are complete. This repository does not apply
+Tailscale or Proxmox changes.
+
+CT 100 currently advertises broad routes. It must be isolated as a deployment
+gateway before enabling the workflow: do not treat its existing route behaviour
+as authorization for CI access.
+
+Configure the tailnet policy with these minimum concepts:
+
+- `tagOwners` permits the responsible administrators to assign
+  `tag:ci-otel-deployer` and `tag:otel-collector-gateway`.
+- The GitHub OIDC federated identity may create ephemeral nodes only as
+  `tag:ci-otel-deployer`; store only its client ID and audience as protected
+  GitHub environment secrets `TS_OAUTH_CLIENT_ID` and `TS_AUDIENCE`.
+- ACLs allow `tag:ci-otel-deployer` to reach only Tailscale SSH on CT 100
+  (`100.83.92.121`), and do not grant it direct CT 124 or LAN access.
+- Tailscale SSH rules restrict source identity, destination, and login user
+  (`otel-deploy`). They do **not** restrict the SSH command; command enforcement
+  belongs to CT 100's OS account configuration below.
+- CT 100 is assigned `tag:otel-collector-gateway`; its local SSH configuration
+  pins CT 124's host key. CT 124 separately forces and validates the Collector
+  command for the gateway key as described below.
+
+## OS-level Tailscale SSH command boundary
+
+Tailscale SSH does not consult OpenSSH `authorized_keys` forced-command
+entries. On CT 100, set the `otel-deploy` account's login shell to the
+versioned, root-owned `/usr/local/sbin/hevy-otel-gateway-shell` template in
+this repository, installed with mode `0755`. Do not give that account an
+interactive shell. Tailscale ACL
+and SSH policy restrict the source tag, CT 100 destination, and `otel-deploy`
+user; this login-shell wrapper is the command boundary for `tailscale ssh`.
+
+Tailscale invokes that shell as `<shell> -c <command>`. The wrapper rejects
+interactive/no-command and PTY requests, validates *exactly* those two
+arguments and the command value, and only then executes the gateway updater:
+
+```bash
+#!/usr/bin/env bash
+set -euo pipefail
+[[ -z ${SSH_TTY:-} && $# == 2 && $1 == -c && -n ${2:-} ]] || exit 126
+command=$2
+if [[ $command =~ ^/usr/local/sbin/hevy-otel-gateway-update\ --version\ ((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?)\ --sha256\ ([a-fA-F0-9]{64})$ ]]; then
+  exec /usr/local/sbin/hevy-otel-gateway-update --version "${BASH_REMATCH[1]}" --sha256 "${BASH_REMATCH[7]}"
+fi
+exit 126
+```
+
+On CT 124, the gateway uses ordinary pinned-host-key OpenSSH. Install the CT
+124 updater and its equivalent root-owned forced-command wrapper with mode
+`0755` for the gateway's pinned deployment key. It must accept only
+`/usr/local/sbin/hevy-otel-collector-update --version <semver> --sha256 <hex>`,
+validate the same grammar, then execute `sudo -n` for that updater. Limit the
+CT 124 `otel-deploy` sudoers entry to that root-owned updater and disable PTY,
+forwarding, and interactive shell access for the key. The gateway must pin CT
+124's ED25519 host key; CT 124 must pin the gateway deployment key. The OS
+shell wrapper on CT 100 and the forced-command wrapper on CT 124, not the
+Tailscale policy, enforce their respective single-command boundaries.
+
+The workflow uses workload identity federation (`id-token: write`) and never a
+long-lived Tailscale auth key. It pins `tailscale/github-action` at audited v4
+commit `306e68a486fd2350f2bfc3b19fcd143891a4a2d8`.

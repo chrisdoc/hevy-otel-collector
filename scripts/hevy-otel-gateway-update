@@ -1,0 +1,56 @@
+#!/usr/bin/env bash
+# Intended install path: /usr/local/sbin/hevy-otel-gateway-update on CT 100.
+# This is the only command CI may request over Tailscale SSH.
+set -euo pipefail
+
+readonly REPOSITORY="chrisdoc/hevy-otel-collector"
+readonly COLLECTOR_HOST="192.168.86.124"
+readonly COLLECTOR_USER="otel-deploy"
+readonly KNOWN_HOSTS="/etc/hevy-otel-collector/known_hosts"
+readonly DEPLOY_KEY="/etc/hevy-otel-collector/collector_ed25519"
+
+validate_arguments() {
+	[[ $# == 4 && $1 == "--version" && $3 == "--sha256" ]] || return 1
+	[[ $2 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] || return 1
+	[[ $4 =~ ^[a-fA-F0-9]{64}$ ]] || return 1
+}
+
+if ! validate_arguments "$@"; then
+	echo "usage: $0 --version <semver> --sha256 <64-hex>" >&2
+	exit 64
+fi
+version=$2
+expected_sha=${4,,}
+asset="hevy-otel-collector-$version.tar.gz"
+base_url="https://github.com/$REPOSITORY/releases/download/v$version"
+
+[[ -r $KNOWN_HOSTS && -r $DEPLOY_KEY ]] || {
+	echo "gateway SSH trust material is not installed" >&2
+	exit 65
+}
+
+work_dir=$(mktemp -d)
+trap 'rm -rf -- "$work_dir"' EXIT
+curl --fail --location --proto '=https' --tlsv1.2 \
+	--output "$work_dir/$asset" "$base_url/$asset"
+curl --fail --location --proto '=https' --tlsv1.2 \
+	--output "$work_dir/SHA256SUMS" "$base_url/SHA256SUMS"
+curl --fail --location --proto '=https' --tlsv1.2 \
+	--output "$work_dir/manifest.json" "$base_url/manifest.json"
+(cd "$work_dir" && sha256sum --check --status SHA256SUMS)
+actual_sha=$(sha256sum "$work_dir/$asset" | awk '{print tolower($1)}')
+[[ $actual_sha == "$expected_sha" ]] || {
+	echo "release asset checksum does not match CI argument" >&2
+	exit 66
+}
+tar -tzf "$work_dir/$asset" | grep -Fx 'config/collector.yaml' >/dev/null
+tar -tzf "$work_dir/$asset" | grep -Fx 'manifest.json' >/dev/null
+tar -xOzf "$work_dir/$asset" manifest.json | cmp --silent - "$work_dir/manifest.json" || {
+	echo "standalone manifest does not match the archived manifest" >&2
+	exit 67
+}
+
+exec ssh -i "$DEPLOY_KEY" -o BatchMode=yes -o IdentitiesOnly=yes \
+	-o StrictHostKeyChecking=yes -o UserKnownHostsFile="$KNOWN_HOSTS" \
+	"$COLLECTOR_USER@$COLLECTOR_HOST" \
+	/usr/local/sbin/hevy-otel-collector-update --version "$version" --sha256 "$expected_sha"

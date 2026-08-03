@@ -1,0 +1,6 @@
+# Copy to /etc/otelcol-contrib/otelcol-contrib.conf on CT 124 and set real values
+# there. This repository deliberately ships no credentials.
+OTEL_INGEST_BEARER_TOKEN=REPLACE_AT_DEPLOY_TIME
+OTEL_TINYBIRD_API_HOST=https://api.tinybird.co
+OTEL_TINYBIRD_TOKEN=REPLACE_AT_DEPLOY_TIME
+OTEL_HONEYCOMB_TEAM=REPLACE_AT_DEPLOY_TIME

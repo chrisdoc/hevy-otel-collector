@@ -1,0 +1,31 @@
+name: Validate Collector bundle
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Run dependency-free repository tests
+        run: python3 tests/test_repository.py
+      - name: Validate with the pinned Collector binary
+        env:
+          OTEL_INGEST_BEARER_TOKEN: synthetic-ingest-token
+          OTEL_TINYBIRD_API_HOST: https://api.tinybird.co
+          OTEL_TINYBIRD_TOKEN: synthetic-tinybird-token
+          OTEL_HONEYCOMB_TEAM: synthetic-honeycomb-team
+        run: |
+          docker run --rm \
+            -e OTEL_INGEST_API_HOST -e OTEL_INGEST_BEARER_TOKEN \
+            -e OTEL_TINYBIRD_API_HOST -e OTEL_TINYBIRD_TOKEN \
+            -e OTEL_HONEYCOMB_TEAM \
+            -v "$PWD/config/collector.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            otel/opentelemetry-collector-contrib:0.156.0 \
+            validate --config=/etc/otelcol-contrib/config.yaml
