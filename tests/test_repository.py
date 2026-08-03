@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -116,6 +117,14 @@ class RepositoryTests(unittest.TestCase):
             "CT 124",
             "sudo -n",
             "pinned deployment key",
+            "hevy-otel-collector-shell",
+            "SSH_ORIGINAL_COMMAND",
+            "authorized_keys",
+            'command="/usr/local/sbin/hevy-otel-collector-shell"',
+            "no-agent-forwarding",
+            "no-port-forwarding",
+            "no-X11-forwarding",
+            "no-pty",
         ):
             self.assertIn(required, docs)
 
@@ -147,11 +156,103 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("<shell> -c <command>", docs)
         self.assertIn("mode `0755`", docs)
 
+    def test_collector_forced_command_wrapper_has_exact_contract(self) -> None:
+        wrapper = (ROOT / "scripts/hevy-otel-collector-shell").read_text()
+        for required in (
+            "SSH_ORIGINAL_COMMAND",
+            "SSH_TTY",
+            "original_command=${SSH_ORIGINAL_COMMAND:-}",
+            "interactive, PTY, and empty-command sessions are not permitted",
+            "hevy-otel-collector-update",
+            'exec "$SUDO" -n "$COLLECTOR_UPDATER" --version',
+            "command is not permitted",
+        ):
+            self.assertIn(required, wrapper)
+        self.assertNotIn("eval ", wrapper)
+
+    def test_collector_forced_command_wrapper_rejects_invalid_sessions(self) -> None:
+        shell = ROOT / "scripts/hevy-otel-collector-shell"
+        valid = (
+            "/usr/local/sbin/hevy-otel-collector-update --version 1.2.3 "
+            f"--sha256 {'a' * 64}"
+        )
+        base_env = os.environ.copy()
+        base_env.pop("SSH_TTY", None)
+        cases = (None, "", "id", valid.replace("1.2.3", "1.2"))
+        for command in cases:
+            env = base_env.copy()
+            if command is None:
+                env.pop("SSH_ORIGINAL_COMMAND", None)
+            else:
+                env["SSH_ORIGINAL_COMMAND"] = command
+            result = subprocess.run(
+                ["bash", shell], cwd=ROOT, env=env,
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 126, command)
+
+        pty_env = base_env.copy()
+        pty_env["SSH_ORIGINAL_COMMAND"] = valid
+        pty_env["SSH_TTY"] = "/dev/pts/7"
+        result = subprocess.run(
+            ["bash", shell], cwd=ROOT, env=pty_env,
+            text=True, capture_output=True, check=False,
+        )
+        self.assertEqual(result.returncode, 126)
+
+    def test_collector_forced_command_wrapper_accepts_without_real_updater(self) -> None:
+        source = (ROOT / "scripts/hevy-otel-collector-shell").read_text()
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_root = Path(temporary)
+            capture = temporary_root / "arguments"
+            updater = temporary_root / "collector-update-stub"
+            sudo = temporary_root / "sudo-stub"
+            updater.write_text(
+                "#!/usr/bin/env bash\n"
+                "printf '%s\\n' \"$@\" > \"$CAPTURE\"\n"
+            )
+            updater.chmod(0o755)
+            sudo.write_text(
+                "#!/usr/bin/env bash\n"
+                "[[ $1 == -n ]] && shift\n"
+                "exec \"$@\"\n"
+            )
+            sudo.chmod(0o755)
+            wrapper = temporary_root / "collector-shell"
+            marker = 'readonly COLLECTOR_UPDATER="/usr/local/sbin/hevy-otel-collector-update"'
+            self.assertEqual(source.count(marker), 1)
+            wrapper.write_text(
+                source.replace(marker, f'readonly COLLECTOR_UPDATER="{updater}"').replace(
+                    'readonly SUDO="/usr/bin/sudo"',
+                    f'readonly SUDO="{sudo}"',
+                )
+            )
+            wrapper.chmod(0o755)
+
+            checksum = "a" * 64
+            env = os.environ.copy()
+            env.pop("SSH_TTY", None)
+            env["CAPTURE"] = str(capture)
+            env["SSH_ORIGINAL_COMMAND"] = (
+                "/usr/local/sbin/hevy-otel-collector-update --version 1.2.3 "
+                f"--sha256 {checksum}"
+            )
+            result = subprocess.run(
+                ["bash", wrapper], cwd=ROOT, env=env,
+                text=True, capture_output=True, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                capture.read_text().splitlines(),
+                ["--version", "1.2.3", "--sha256", checksum],
+            )
+
     def test_deployment_shell_scripts_are_executable(self) -> None:
         for name in (
             "hevy-otel-gateway-shell",
             "hevy-otel-gateway-update",
             "hevy-otel-collector-update",
+            "hevy-otel-collector-shell",
             "package-release.sh",
         ):
             mode = (ROOT / "scripts" / name).stat().st_mode

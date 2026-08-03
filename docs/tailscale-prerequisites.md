@@ -52,16 +52,30 @@ fi
 exit 126
 ```
 
-On CT 124, the gateway uses ordinary pinned-host-key OpenSSH. Install the CT
-124 updater and its equivalent root-owned forced-command wrapper with mode
-`0755` for the gateway's pinned deployment key. It must accept only
-`/usr/local/sbin/hevy-otel-collector-update --version <semver> --sha256 <hex>`,
-validate the same grammar, then execute `sudo -n` for that updater. Limit the
-CT 124 `otel-deploy` sudoers entry to that root-owned updater and disable PTY,
-forwarding, and interactive shell access for the key. The gateway must pin CT
-124's ED25519 host key; CT 124 must pin the gateway deployment key. The OS
-shell wrapper on CT 100 and the forced-command wrapper on CT 124, not the
-Tailscale policy, enforce their respective single-command boundaries.
+On CT 124, the gateway uses ordinary pinned-host-key OpenSSH. Install the
+root-owned updater at
+`/usr/local/sbin/hevy-otel-collector-update` and this repository's
+root-owned forced-command wrapper at
+`/usr/local/sbin/hevy-otel-collector-shell`, both with mode `0755`. The
+gateway's pinned deployment key public material must have an entry like
+this in CT 124's `otel-deploy` `authorized_keys` (replace only the key
+material and comment):
+
+```text
+command="/usr/local/sbin/hevy-otel-collector-shell",no-agent-forwarding,no-port-forwarding,no-X11-forwarding,no-pty ssh-ed25519 <gateway-deployment-public-key> hevy-otel-gateway
+```
+
+The wrapper reads `SSH_ORIGINAL_COMMAND`, rejects an unset or empty command,
+any `SSH_TTY` value, and every command other than exactly
+`/usr/local/sbin/hevy-otel-collector-update --version <semver> --sha256
+<64-hex>`. It then executes the root-owned updater with the parsed arguments;
+the updater is reached through a `sudo -n` rule limited to that exact path.
+The wrapper does not use `eval` or accept shell syntax. Limit the CT 124
+`otel-deploy` sudoers entry to that updater and disable PTY, forwarding, and
+interactive shell access for the key. The gateway must pin CT 124's ED25519
+host key; CT 124 must pin the gateway deployment key. The OS shell wrapper on
+CT 100 and the forced-command wrapper on CT 124, not the Tailscale policy,
+enforce their respective single-command boundaries.
 
 The workflow uses workload identity federation (`id-token: write`) and never a
 long-lived Tailscale auth key. It pins `tailscale/github-action` at audited v4
