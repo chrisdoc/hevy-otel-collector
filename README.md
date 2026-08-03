@@ -32,8 +32,7 @@ The release and updater scripts intentionally require Bash (they use strict
 mode and Bash argument validation); they are not POSIX `/bin/sh` scripts.
 
 CT 124 must retain these secret-bearing environment variables outside Git:
-`OTEL_INGEST_BEARER_TOKEN`, `OTEL_TINYBIRD_API_HOST`,
-`OTEL_TINYBIRD_TOKEN`, and `OTEL_HONEYCOMB_TEAM`.
+`OTEL_INGEST_BEARER_TOKEN` and `OTEL_HONEYCOMB_TEAM`.
 
 The CI job additionally validates the config with the pinned Collector image
 and synthetic environment values. See [the architecture](docs/architecture.md)

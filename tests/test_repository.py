@@ -38,8 +38,25 @@ class RepositoryTests(unittest.TestCase):
             "prometheus:",
             'set(resource.attributes["service.version"]',
             'set(resource.attributes["service.name"], "hevy-worker")',
+            "exporters: [clickhouse, otlp/tempo, otlphttp/honeycomb]",
+            "exporters: [clickhouse]",
         ):
             self.assertIn(required, config)
+
+    def test_removed_exporter_has_no_distribution_references(self) -> None:
+        forbidden = "tiny" + "bird"
+        sources = (
+            ROOT / "README.md",
+            ROOT / "config",
+            ROOT / "docs",
+            ROOT / "scripts" / "validate-config.py",
+            ROOT / ".github" / "workflows",
+        )
+        for source in sources:
+            paths = (source,) if source.is_file() else source.rglob("*")
+            for path in paths:
+                if path.is_file():
+                    self.assertNotIn(forbidden, path.read_text().lower(), path)
 
     def test_no_secret_literals(self) -> None:
         ignored = {".git", "dist", "__pycache__"}
@@ -172,6 +189,9 @@ class RepositoryTests(unittest.TestCase):
             bundled = archive.extractfile("manifest.json")
             self.assertIsNotNone(bundled)
             self.assertEqual(json.load(bundled), manifest)
+            config = archive.extractfile("config/collector.yaml")
+            self.assertIsNotNone(config)
+            self.assertNotIn("tiny" + "bird", config.read().decode().lower())
 
     def test_workflow_splits_release_and_protected_promotion_permissions(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yml").read_text()

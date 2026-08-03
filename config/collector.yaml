@@ -78,27 +78,6 @@ exporters:
       enabled: true
     sending_queue:
       enabled: true
-  tinybird:
-    endpoint: ${OTEL_TINYBIRD_API_HOST}
-    token: ${OTEL_TINYBIRD_TOKEN}
-    wait: false
-    traces:
-      datasource: "otel_traces"
-    metrics:
-      gauge:
-        datasource: "otel_metrics_gauge"
-      sum:
-        datasource: "otel_metrics_sum"
-      histogram:
-        datasource: "otel_metrics_histogram"
-      exponential_histogram:
-        datasource: "otel_metrics_exponential_histogram"
-    retry_on_failure:
-      enabled: true
-    sending_queue:
-      enabled: true
-      queue_size: 104857600
-      sizer: bytes
   otlphttp/loki:
     endpoint: "http://192.168.86.127:3100/otlp"
     tls:
@@ -130,7 +109,7 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, filter/hevy_mcp_noise, transform/cloudflare_worker_resource, batch]
-      exporters: [clickhouse, tinybird, otlp/tempo, otlphttp/honeycomb]
+      exporters: [clickhouse, otlp/tempo, otlphttp/honeycomb]
     logs:
       receivers: [syslog, otlp]
       processors: [memory_limiter, resource/router, batch]
@@ -138,7 +117,7 @@ service:
     metrics:
       receivers: [otlp]
       processors: [memory_limiter, batch]
-      exporters: [clickhouse, tinybird]
+      exporters: [clickhouse]
   telemetry:
     metrics:
       readers:

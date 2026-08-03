@@ -15,14 +15,11 @@ required = (
     "file_storage/tempo:",
     "file_storage/honeycomb:",
     "OTEL_INGEST_BEARER_TOKEN",
-    "OTEL_TINYBIRD_API_HOST",
-    "OTEL_TINYBIRD_TOKEN",
     "OTEL_HONEYCOMB_TEAM",
     "filter/hevy_mcp_noise",
     "transform/cloudflare_worker_resource",
     "syslog:",
     "clickhouse:",
-    "tinybird:",
     "otlphttp/loki:",
     "otlp/tempo:",
     "otlphttp/honeycomb",
@@ -36,6 +33,9 @@ missing = [item for item in required if item not in text]
 if missing:
     raise SystemExit(f"missing required Collector configuration: {missing}")
 
+if "tiny" + "bird" in text.lower():
+    raise SystemExit("Collector distribution must not reference the removed exporter")
+
 service_start = text.find("service:\n")
 pipeline_start = text.find("    traces:\n", service_start)
 pipeline_end = text.find("    logs:\n", pipeline_start)
@@ -48,6 +48,11 @@ for earlier, later in (
 ):
     if body.index(earlier) >= body.index(later):
         raise SystemExit(f"traces processor order must be {earlier} before {later}")
+
+if "exporters: [clickhouse, otlp/tempo, otlphttp/honeycomb]" not in body:
+    raise SystemExit("traces exporters do not match the supported destinations")
+if "exporters: [clickhouse]" not in text[pipeline_end:]:
+    raise SystemExit("metrics must retain ClickHouse export")
 
 if re.search(r"Bearer\s+(?!\$\{OTEL_INGEST_BEARER_TOKEN\})[A-Za-z0-9._~-]{12,}", text):
     raise SystemExit("config contains a bearer token literal")
