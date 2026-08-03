@@ -1,0 +1,179 @@
+name: Release and promote Collector bundle
+
+on:
+  push:
+    branches: [main]
+
+concurrency:
+  group: hevy-otel-collector-release-and-promotion
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      tag: ${{ steps.release.outputs.tag }}
+      sha256: ${{ steps.release.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+      - name: Run repository checks
+        run: python3 tests/test_repository.py
+      - name: Validate exact config with pinned Collector
+        env:
+          OTEL_INGEST_BEARER_TOKEN: synthetic-ingest-token
+          OTEL_HONEYCOMB_TEAM: synthetic-honeycomb-team
+        run: |
+          docker run --rm \
+            -e OTEL_INGEST_BEARER_TOKEN -e OTEL_HONEYCOMB_TEAM \
+            -v "$GITHUB_WORKSPACE/config/collector.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+            otel/opentelemetry-collector-contrib:0.156.0 \
+            validate --config=/etc/otelcol-contrib/config.yaml
+      - name: Package exact commit
+        run: bash scripts/package-release.sh --output dist
+      - name: Read immutable release identity
+        id: release
+        run: |
+          set -euo pipefail
+          version=$(tr -d '\r\n' < VERSION)
+          asset="hevy-otel-collector-$version.tar.gz"
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'tag=v%s\n' "$version" >> "$GITHUB_OUTPUT"
+          printf 'asset=%s\n' "$asset" >> "$GITHUB_OUTPUT"
+          printf 'sha256=%s\n' "$(sha256sum "dist/$asset" | awk '{print $1}')" >> "$GITHUB_OUTPUT"
+      - name: Configure annotated tag identity
+        run: |
+          git config user.name "hevy-otel-collector release"
+          git config user.email "hevy-otel-collector@users.noreply.github.com"
+      - name: Create or verify the exact immutable tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            object_type=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.type')
+            object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --jq '.object.sha')
+            if [[ $object_type == tag ]]; then
+              object_sha=$(gh api "repos/$GITHUB_REPOSITORY/git/tags/$object_sha" --jq '.object.sha')
+            fi
+            [[ $object_sha == "$GITHUB_SHA" ]] || {
+              echo "refusing existing $TAG: it does not name this merge commit" >&2
+              exit 1
+            }
+            echo "reusing immutable tag $TAG for this exact commit"
+          else
+            git tag -a "$TAG" "$GITHUB_SHA" -m "release: $TAG"
+            git push origin "$TAG"
+          fi
+      - name: Create or verify release assets for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "reusing existing release $TAG; published assets are verified next"
+          else
+            gh release create "$TAG" dist/${{ steps.release.outputs.asset }} dist/SHA256SUMS dist/manifest.json \
+              --target "$GITHUB_SHA" --title "$TAG" --generate-notes
+          fi
+      - name: Verify the published release before promotion
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.release.outputs.tag }}
+          ASSET: ${{ steps.release.outputs.asset }}
+          SHA256: ${{ steps.release.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          mkdir verified-release
+          gh release download "$TAG" --dir verified-release \
+            --pattern "$ASSET" --pattern SHA256SUMS --pattern manifest.json
+          (cd verified-release && sha256sum --check --status SHA256SUMS)
+          cmp --silent dist/SHA256SUMS verified-release/SHA256SUMS
+          cmp --silent dist/manifest.json verified-release/manifest.json
+          [[ $(sha256sum "verified-release/$ASSET" | awk '{print $1}') == "$SHA256" ]]
+          python3 - "verified-release/manifest.json" "verified-release/$ASSET" "$GITHUB_SHA" "$TAG" "$ASSET" <<'PY'
+          import hashlib, json, pathlib, sys, tarfile
+          manifest = json.loads(pathlib.Path(sys.argv[1]).read_text())
+          with tarfile.open(sys.argv[2], "r:gz") as archive:
+              config = archive.extractfile("config/collector.yaml").read()
+          if (manifest.get("bundle_version") != sys.argv[4].removeprefix("v") or
+              manifest.get("source_commit") != sys.argv[3] or
+              manifest.get("release_asset") != sys.argv[5] or
+              manifest.get("otelcol_contrib_version") != "0.156.0" or
+              manifest.get("schema_version") != 1 or
+              manifest.get("config_sha256") != hashlib.sha256(config).hexdigest()):
+              raise SystemExit("published manifest does not match this release")
+          PY
+
+  promotion:
+    needs: release
+    runs-on: ubuntu-24.04
+    # Do not approve this environment until docs/tailscale-prerequisites.md is complete.
+    environment: otel-production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Join Tailscale with GitHub OIDC federation
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          audience: ${{ secrets.TS_AUDIENCE }}
+          tags: tag:ci-otel-deployer
+          ping: 100.83.92.121
+      - name: Verify the gateway has the restricted Tailscale identity
+        env:
+          GATEWAY_IP: 100.83.92.121
+          GATEWAY_TAG: tag:otel-collector-gateway
+        run: |
+          set -euo pipefail
+          python3 - "$GATEWAY_IP" "$GATEWAY_TAG" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          target_ip, required_tag = sys.argv[1:]
+          status = json.loads(
+              subprocess.check_output(["tailscale", "status", "--json"], text=True)
+          )
+          devices = [status.get("Self", {})]
+          devices.extend(device for device in status.get("Peer", {}).values())
+          matches = [
+              device
+              for device in devices
+              if target_ip in device.get("TailscaleIPs", [])
+          ]
+          if len(matches) != 1:
+              raise SystemExit(
+                  f"expected exactly one Tailscale device at {target_ip}, found {len(matches)}"
+              )
+          device = matches[0]
+          tags = set(device.get("Tags", []))
+          if required_tag not in tags:
+              raise SystemExit(
+                  f"gateway {device.get('DNSName', target_ip)} lacks required {required_tag}; refusing promotion"
+              )
+          if not device.get("Online", False):
+              raise SystemExit(
+                  f"gateway {device.get('DNSName', target_ip)} is offline; refusing promotion"
+              )
+          print(f"verified online gateway {device.get('DNSName', target_ip)} with {required_tag}")
+          PY
+      - name: Promote the exact verified release through the gateway
+        env:
+          VERSION: ${{ needs.release.outputs.version }}
+          SHA256: ${{ needs.release.outputs.sha256 }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # CT 100's otel-deploy login shell accepts only this exact command.
+          printf 'promoting verified release %s\n' "$TAG"
+          tailscale ssh otel-deploy@100.83.92.121 \
+            /usr/local/sbin/hevy-otel-gateway-update --version "$VERSION" --sha256 "$SHA256"

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Intended forced-command path on CT 124 for the gateway deployment key.
+# OpenSSH sets SSH_ORIGINAL_COMMAND before invoking this key's command.
+set -euo pipefail
+
+readonly COLLECTOR_UPDATER="/usr/local/sbin/hevy-otel-collector-update"
+readonly SUDO="/usr/bin/sudo"
+original_command=${SSH_ORIGINAL_COMMAND:-}
+
+# The authorized_keys entry also disables PTY and forwarding. Keep these
+# checks in the wrapper so a misconfigured key cannot become interactive.
+if [[ -n ${SSH_TTY:-} || -z $original_command ]]; then
+	echo "interactive, PTY, and empty-command sessions are not permitted" >&2
+	exit 126
+fi
+
+if [[ $original_command =~ ^/usr/local/sbin/hevy-otel-collector-update\ --version\ ((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?)\ --sha256\ ([a-fA-F0-9]{64})$ ]]; then
+	exec "$SUDO" -n "$COLLECTOR_UPDATER" --version "${BASH_REMATCH[1]}" --sha256 "${BASH_REMATCH[7]}"
+fi
+
+echo "command is not permitted" >&2
+exit 126

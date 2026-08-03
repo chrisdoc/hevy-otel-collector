@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Intended install path: /usr/local/sbin/hevy-otel-collector-update on CT 124.
+set -euo pipefail
+
+readonly REPOSITORY="chrisdoc/hevy-otel-collector"
+readonly RELEASE_ROOT="/var/lib/hevy-otel-collector/releases"
+readonly CONFIG_PATH="/etc/otelcol-contrib/config.yaml"
+readonly BACKUP_ROOT="/var/lib/hevy-otel-collector/backups"
+readonly HEALTH_URL="http://127.0.0.1:13133/"
+
+validate_arguments() {
+	[[ $# == 4 && $1 == "--version" && $3 == "--sha256" ]] || return 1
+	[[ $2 =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$ ]] || return 1
+	[[ $4 =~ ^[a-fA-F0-9]{64}$ ]] || return 1
+}
+
+if ! validate_arguments "$@"; then
+	echo "usage: $0 --version <semver> --sha256 <64-hex>" >&2
+	exit 64
+fi
+[[ ${EUID:-$(id -u)} == 0 ]] || { echo "must run as root" >&2; exit 65; }
+version=$2
+expected_sha=${4,,}
+asset="hevy-otel-collector-$version.tar.gz"
+base_url="https://github.com/$REPOSITORY/releases/download/v$version"
+release_dir="$RELEASE_ROOT/$version"
+[[ $release_dir == "$RELEASE_ROOT/"* && $version != *..* && $version != */* ]] || exit 66
+
+mkdir -p -- "$RELEASE_ROOT" "$BACKUP_ROOT"
+if ! mkdir "$RELEASE_ROOT/.update-lock" 2>/dev/null; then
+	echo "another collector update is active" >&2
+	exit 67
+fi
+trap 'rmdir -- "$RELEASE_ROOT/.update-lock"' EXIT
+
+stage=$(mktemp -d "$RELEASE_ROOT/.stage.XXXXXX")
+cleanup_stage() { rm -rf -- "$stage"; }
+trap 'cleanup_stage; rmdir -- "$RELEASE_ROOT/.update-lock"' EXIT
+curl --fail --location --proto '=https' --tlsv1.2 \
+	--output "$stage/$asset" "$base_url/$asset"
+curl --fail --location --proto '=https' --tlsv1.2 \
+	--output "$stage/SHA256SUMS" "$base_url/SHA256SUMS"
+curl --fail --location --proto '=https' --tlsv1.2 \
+	--output "$stage/manifest.json" "$base_url/manifest.json"
+(cd "$stage" && sha256sum --check --status SHA256SUMS)
+actual_sha=$(sha256sum "$stage/$asset" | awk '{print tolower($1)}')
+[[ $actual_sha == "$expected_sha" ]] || { echo "checksum argument mismatch" >&2; exit 69; }
+mkdir "$stage/unpacked"
+tar -xzf "$stage/$asset" -C "$stage/unpacked" --no-same-owner --no-same-permissions
+cmp --silent "$stage/manifest.json" "$stage/unpacked/manifest.json" || {
+	echo "standalone manifest does not match the archived manifest" >&2
+	exit 72
+}
+python3 - "$stage/unpacked/manifest.json" "$stage/unpacked/config/collector.yaml" \
+	"$version" "$expected_sha" "$asset" <<'PY'
+import hashlib, json, pathlib, sys
+manifest_path = pathlib.Path(sys.argv[1])
+config_path = pathlib.Path(sys.argv[2])
+version, release_sha, asset = sys.argv[3:]
+manifest = json.loads(manifest_path.read_text())
+if (manifest.get("bundle_version") != version or
+    manifest.get("otelcol_contrib_version") != "0.156.0" or
+    manifest.get("schema_version") != 1 or
+    manifest.get("release_asset") != asset or
+    manifest.get("config_sha256") != hashlib.sha256(config_path.read_bytes()).hexdigest()):
+    raise SystemExit("invalid manifest")
+PY
+if [[ -e $release_dir && ! -d $release_dir ]]; then
+	echo "release path is not a directory: $release_dir" >&2
+	exit 68
+fi
+if [[ -d $release_dir ]]; then
+	cmp --silent "$release_dir/config.yaml" "$stage/unpacked/config/collector.yaml" &&
+		cmp --silent "$release_dir/manifest.json" "$stage/unpacked/manifest.json" || {
+		echo "existing release differs from the verified immutable release" >&2
+		exit 73
+	}
+	printf 're-activating retained release %s\n' "$version"
+else
+	assembled_release="$stage/release"
+	mkdir "$assembled_release"
+	install -m 0644 "$stage/unpacked/config/collector.yaml" "$assembled_release/config.yaml"
+	install -m 0644 "$stage/unpacked/manifest.json" "$assembled_release/manifest.json"
+	mv -T -- "$assembled_release" "$release_dir"
+fi
+
+timestamp=$(date -u +%Y%m%dT%H%M%SZ)
+backup="$BACKUP_ROOT/config.yaml.$timestamp"
+had_previous_config=false
+if [[ -e $CONFIG_PATH || -L $CONFIG_PATH ]]; then
+	cp -a -- "$CONFIG_PATH" "$backup"
+	had_previous_config=true
+fi
+rollback() {
+	echo "activation failed; restoring $backup" >&2
+	if [[ $had_previous_config == true ]]; then
+		ln -s -- "$backup" "${CONFIG_PATH}.rollback"
+		mv -Tf -- "${CONFIG_PATH}.rollback" "$CONFIG_PATH"
+	else
+		rm -f -- "$CONFIG_PATH"
+	fi
+	systemctl restart otelcol-contrib.service || true
+}
+ln -s -- "$release_dir/config.yaml" "${CONFIG_PATH}.next"
+mv -Tf -- "${CONFIG_PATH}.next" "$CONFIG_PATH"
+if ! systemctl restart otelcol-contrib.service; then
+	rollback
+	exit 70
+fi
+healthy=false
+for _attempt in $(seq 1 10); do
+	if curl --fail --silent --show-error --max-time 2 "$HEALTH_URL" >/dev/null; then
+		healthy=true
+		break
+	fi
+	sleep 1
+done
+if [[ $healthy != true ]]; then
+	rollback
+	exit 71
+fi
+printf 'activated collector bundle %s (%s); backup=%s\n' "$version" "$expected_sha" "$backup"

@@ -1,0 +1,6 @@
+dist/
+*.tar.gz
+SHA256SUMS
+manifest.json
+__pycache__/
+*.pyc

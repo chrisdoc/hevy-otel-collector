@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Intended login shell for CT 100's otel-deploy account.
+# Tailscale SSH invokes this login shell as: <shell> -c <command>.
+# It does not consult OpenSSH authorized_keys forced-command options.
+set -euo pipefail
+
+readonly GATEWAY_UPDATER="/usr/local/sbin/hevy-otel-gateway-update"
+# A TTY means a PTY was requested. Tailscale supplies the requested command as
+# the second argument, so reject every other invocation including an interactive
+# login or empty command.
+if [[ -n ${SSH_TTY:-} || $# != 2 || $1 != -c || -z ${2:-} ]]; then
+	echo "interactive and PTY sessions are not permitted" >&2
+	exit 126
+fi
+original_command=$2
+
+if [[ $original_command =~ ^/usr/local/sbin/hevy-otel-gateway-update\ --version\ ((0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?)\ --sha256\ ([a-fA-F0-9]{64})$ ]]; then
+	exec "$GATEWAY_UPDATER" --version "${BASH_REMATCH[1]}" --sha256 "${BASH_REMATCH[7]}"
+fi
+
+echo "command is not permitted" >&2
+exit 126
