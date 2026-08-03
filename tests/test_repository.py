@@ -233,6 +233,26 @@ class RepositoryTests(unittest.TestCase):
         self.assertNotIn("gh release create", promotion)
         self.assertNotIn("authkey:", workflow)
 
+    def test_promotion_preflights_gateway_tag_and_liveness(self) -> None:
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        release, promotion = workflow.split("\n  promotion:\n", maxsplit=1)
+        self.assertNotIn("GATEWAY_TAG", release)
+        for required in (
+            "Verify the gateway has the restricted Tailscale identity",
+            "GATEWAY_IP: 100.83.92.121",
+            "GATEWAY_TAG: tag:otel-collector-gateway",
+            '"tailscale", "status", "--json"',
+            "expected exactly one Tailscale device",
+            "lacks required",
+            "is offline",
+            "refusing promotion",
+        ):
+            self.assertIn(required, promotion)
+        self.assertLess(
+            promotion.index("Verify the gateway has the restricted Tailscale identity"),
+            promotion.index("Promote the exact verified release through the gateway"),
+        )
+
     def test_first_activation_removes_only_its_new_config_on_rollback(self) -> None:
         updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
         self.assertIn("had_previous_config=false", updater)

@@ -22,7 +22,10 @@ Configure the tailnet policy with these minimum concepts:
   belongs to CT 100's OS account configuration below.
 - CT 100 is assigned `tag:otel-collector-gateway`; its local SSH configuration
   pins CT 124's host key. CT 124 separately forces and validates the Collector
-  command for the gateway key as described below.
+  command for the gateway key as described below. The promotion job reads the
+  Tailscale network map after OIDC login and fails closed unless exactly one
+  online device at `100.83.92.121` has this tag. That preflight verifies the
+  identity; it does not assign the tag or replace the ACL review.
 
 ## OS-level Tailscale SSH command boundary
 

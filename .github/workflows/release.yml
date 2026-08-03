@@ -128,6 +128,44 @@ jobs:
           audience: ${{ secrets.TS_AUDIENCE }}
           tags: tag:ci-otel-deployer
           ping: 100.83.92.121
+      - name: Verify the gateway has the restricted Tailscale identity
+        env:
+          GATEWAY_IP: 100.83.92.121
+          GATEWAY_TAG: tag:otel-collector-gateway
+        run: |
+          set -euo pipefail
+          python3 - "$GATEWAY_IP" "$GATEWAY_TAG" <<'PY'
+          import json
+          import subprocess
+          import sys
+
+          target_ip, required_tag = sys.argv[1:]
+          status = json.loads(
+              subprocess.check_output(["tailscale", "status", "--json"], text=True)
+          )
+          devices = [status.get("Self", {})]
+          devices.extend(device for device in status.get("Peer", {}).values())
+          matches = [
+              device
+              for device in devices
+              if target_ip in device.get("TailscaleIPs", [])
+          ]
+          if len(matches) != 1:
+              raise SystemExit(
+                  f"expected exactly one Tailscale device at {target_ip}, found {len(matches)}"
+              )
+          device = matches[0]
+          tags = set(device.get("Tags", []))
+          if required_tag not in tags:
+              raise SystemExit(
+                  f"gateway {device.get('DNSName', target_ip)} lacks required {required_tag}; refusing promotion"
+              )
+          if not device.get("Online", False):
+              raise SystemExit(
+                  f"gateway {device.get('DNSName', target_ip)} is offline; refusing promotion"
+              )
+          print(f"verified online gateway {device.get('DNSName', target_ip)} with {required_tag}")
+          PY
       - name: Promote the exact verified release through the gateway
         env:
           VERSION: ${{ needs.release.outputs.version }}
