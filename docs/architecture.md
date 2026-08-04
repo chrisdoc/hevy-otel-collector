@@ -36,3 +36,10 @@ The release configuration routes traces to Tempo, logs to Loki, and only
 OTLP endpoint supplied by `OTEL_HEVY_VM_METRICS_ENDPOINT`. The Collector
 updater validates those destination invariants before activation, so a later
 release cannot silently restore a retired storage route.
+
+After the service-name filter, the Hevy metrics pipeline applies
+`transform/hevy_metrics_cardinality` before batching and export. This
+metrics-only storage guard removes the result-shape attributes from
+`mcp.tool.duration_ms` and `error_category`/`error_code` from
+`hevy.api.duration_ms`, bounding VictoriaMetrics label cardinality without
+changing traces, API-call counter labels, or session/startup metrics.

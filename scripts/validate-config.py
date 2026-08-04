@@ -25,6 +25,7 @@ required = (
     "otlphttp/honeycomb",
     "otlphttp/victoriametrics_hevy",
     "filter/hevy_metrics",
+    "transform/hevy_metrics_cardinality",
     "resource/router:",
     "traces:\n      receivers: [otlp]",
     "logs:\n      receivers: [syslog, otlp]",
@@ -58,6 +59,23 @@ if "metrics/hevy_victoriametrics:" not in text:
     raise SystemExit("Hevy VictoriaMetrics metrics pipeline is missing")
 if "exporters: [otlphttp/victoriametrics_hevy]" not in text:
     raise SystemExit("Hevy metrics must use the VictoriaMetrics exporter")
+
+metrics_pipeline_start = text.find("    metrics/hevy_victoriametrics:\n", service_start)
+metrics_pipeline_end = text.find("  telemetry:\n", metrics_pipeline_start)
+if metrics_pipeline_start == -1 or metrics_pipeline_end == -1:
+    raise SystemExit("Hevy metrics pipeline is missing")
+metrics_pipeline = text[metrics_pipeline_start:metrics_pipeline_end]
+for earlier, later in (
+    ("filter/hevy_metrics", "transform/hevy_metrics_cardinality"),
+    ("transform/hevy_metrics_cardinality", "batch"),
+):
+    if metrics_pipeline.index(earlier) >= metrics_pipeline.index(later):
+        raise SystemExit(f"Hevy metrics processor order must be {earlier} before {later}")
+if (
+    "processors: [memory_limiter, filter/hevy_metrics, "
+    "transform/hevy_metrics_cardinality, batch]"
+) not in metrics_pipeline:
+    raise SystemExit("Hevy metrics processor list does not enforce cardinality protection")
 
 if re.search(r"Bearer\s+(?!\$\{OTEL_INGEST_BEARER_TOKEN\})[A-Za-z0-9._~-]{12,}", text):
     raise SystemExit("config contains a bearer token literal")

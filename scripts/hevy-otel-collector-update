@@ -89,7 +89,7 @@ if ! printf '%s\n' "$exporter_config" | grep -Fqx '  otlphttp/victoriametrics_he
 	! printf '%s\n' "$exporter_config" | grep -Fqx '    metrics_endpoint: ${OTEL_HEVY_VM_METRICS_ENDPOINT}' ||
 	[[ $metrics_pipeline_count != 1 ]] ||
 	! printf '%s\n' "$pipeline_config" | grep -Fqx '    metrics/hevy_victoriametrics:' ||
-	! printf '%s\n' "$pipeline_config" | grep -Fqx '      processors: [memory_limiter, filter/hevy_metrics, batch]' ||
+	! printf '%s\n' "$pipeline_config" | grep -Fqx '      processors: [memory_limiter, filter/hevy_metrics, transform/hevy_metrics_cardinality, batch]' ||
 	! printf '%s\n' "$pipeline_config" | grep -Fqx '      exporters: [otlphttp/victoriametrics_hevy]' ||
 	! printf '%s\n' "$pipeline_config" | grep -Fqx '      exporters: [otlp/tempo, otlphttp/honeycomb]' ||
 	! printf '%s\n' "$pipeline_config" | grep -Fqx '      exporters: [otlphttp/loki]'; then

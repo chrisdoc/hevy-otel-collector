@@ -36,6 +36,7 @@ class RepositoryTests(unittest.TestCase):
             "otlp/tempo:",
             "otlphttp/victoriametrics_hevy",
             "filter/hevy_metrics",
+            "transform/hevy_metrics_cardinality",
             "metrics/hevy_victoriametrics:",
             "resource/router:",
             "prometheus:",
@@ -44,6 +45,14 @@ class RepositoryTests(unittest.TestCase):
             "exporters: [otlp/tempo, otlphttp/honeycomb]",
             "exporters: [otlphttp/loki]",
             "exporters: [otlphttp/victoriametrics_hevy]",
+            'context: datapoint',
+            'delete_key(attributes, "mcp.tool.result.has_structured_content") where metric.name == "mcp.tool.duration_ms"',
+            'delete_key(attributes, "mcp.tool.result.content_count_bucket") where metric.name == "mcp.tool.duration_ms"',
+            'delete_key(attributes, "mcp.tool.result.item_count_bucket") where metric.name == "mcp.tool.duration_ms"',
+            'delete_key(attributes, "mcp.tool.result.exercise_count_bucket") where metric.name == "mcp.tool.duration_ms"',
+            'delete_key(attributes, "mcp.tool.result.set_count_bucket") where metric.name == "mcp.tool.duration_ms"',
+            'delete_key(attributes, "error_category") where metric.name == "hevy.api.duration_ms"',
+            'delete_key(attributes, "error_code") where metric.name == "hevy.api.duration_ms"',
         ):
             self.assertIn(required, config)
 
@@ -105,7 +114,11 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("refusing collector bundle without the required Tempo/Loki/Hevy metrics pipelines", updater)
         self.assertIn("pipeline_config=$(awk", updater)
         self.assertIn("metrics_pipeline_count", updater)
-        self.assertIn("processors: [memory_limiter, filter/hevy_metrics, batch]", updater)
+        self.assertIn(
+            "processors: [memory_limiter, filter/hevy_metrics, "
+            "transform/hevy_metrics_cardinality, batch]",
+            updater,
+        )
         self.assertIn("otlphttp/victoriametrics_hevy", updater)
         self.assertIn("OTEL_HEVY_VM_METRICS_ENDPOINT", updater)
 
