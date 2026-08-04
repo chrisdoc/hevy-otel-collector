@@ -40,7 +40,12 @@ endpoint (the production value is
 The Collector exports traces to Tempo, logs to Loki, and Hevy metrics to the
 dedicated 90-day VictoriaMetrics instance. Legacy exporters are not release
 destinations. The metrics pipeline filters on
-`resource.attributes["service.name"] == "hevy-mcp"` before export.
+`resource.attributes["service.name"] == "hevy-mcp"` before export, then applies
+the `transform/hevy_metrics_cardinality` storage guard. That metrics-only
+transform removes result-shape labels from `mcp.tool.duration_ms` and error
+labels from `hevy.api.duration_ms` before VictoriaMetrics. The corresponding
+trace details and API-counter error labels are retained, and session/startup
+metrics remain in the Hevy pipeline.
 
 The CI job additionally validates the config with the pinned Collector image
 and synthetic environment values. See [the architecture](docs/architecture.md)
