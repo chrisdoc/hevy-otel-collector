@@ -1,5 +1,11 @@
 #!/usr/bin/env bash
 # Intended install path: /usr/local/sbin/hevy-otel-collector-update on CT 124.
+#
+# Releases carry this updater as a versioned, secret-free payload. The first
+# updater that sees a new contract installs that payload atomically and execs
+# it with the original arguments before it evaluates release policy. This is
+# deliberately a shell script so the bootstrap path has no package dependency
+# beyond the tools already used by the old updater.
 set -euo pipefail
 
 readonly REPOSITORY="chrisdoc/hevy-otel-collector"
@@ -7,6 +13,11 @@ readonly RELEASE_ROOT="/var/lib/hevy-otel-collector/releases"
 readonly CONFIG_PATH="/etc/otelcol-contrib/config.yaml"
 readonly BACKUP_ROOT="/var/lib/hevy-otel-collector/backups"
 readonly HEALTH_URL="http://127.0.0.1:13133/"
+readonly INSTALL_PATH="/usr/local/sbin/hevy-otel-collector-update"
+readonly UPDATER_CONTRACT_ID="hevy-otel-collector-updater-v1"
+readonly UPDATER_CONTRACT_VERSION=1
+readonly RELEASE_CONTRACT_ID="hevy-observability-v1"
+readonly RELEASE_CONTRACT_VERSION=1
 
 validate_arguments() {
 	[[ $# == 4 && $1 == "--version" && $3 == "--sha256" ]] || return 1
@@ -19,6 +30,7 @@ if ! validate_arguments "$@"; then
 	exit 64
 fi
 [[ ${EUID:-$(id -u)} == 0 ]] || { echo "must run as root" >&2; exit 65; }
+
 version=$2
 expected_sha=${4,,}
 asset="hevy-otel-collector-$version.tar.gz"
@@ -26,16 +38,82 @@ base_url="https://github.com/$REPOSITORY/releases/download/v$version"
 release_dir="$RELEASE_ROOT/$version"
 [[ $release_dir == "$RELEASE_ROOT/"* && $version != *..* && $version != */* ]] || exit 66
 
-mkdir -p -- "$RELEASE_ROOT" "$BACKUP_ROOT"
-if ! mkdir "$RELEASE_ROOT/.update-lock" 2>/dev/null; then
-	echo "another collector update is active" >&2
-	exit 67
+# A re-exec keeps the lock held by the original process. The token is stored
+# root-only beside the lock so an arbitrary environment variable cannot bypass
+# the concurrency guard.
+lock_dir="$RELEASE_ROOT/.update-lock"
+reexec_marker=${HEVY_OTEL_UPDATER_REEXEC:-}
+lock_token=${HEVY_OTEL_UPDATE_LOCK_TOKEN:-}
+if [[ $reexec_marker == 1 ]]; then
+	[[ $lock_token =~ ^[a-f0-9]{32}$ && -f "$lock_dir/token" ]] || {
+		echo "invalid updater re-exec marker" >&2
+		exit 67
+	}
+	[[ $(cat "$lock_dir/token") == "$lock_token" ]] || {
+		echo "updater re-exec lock token mismatch" >&2
+		exit 67
+	}
+else
+	mkdir -p -- "$RELEASE_ROOT" "$BACKUP_ROOT"
+	if ! mkdir -m 0700 "$lock_dir" 2>/dev/null; then
+		echo "another collector update is active" >&2
+		exit 67
+	fi
+	lock_token=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+	[[ $lock_token =~ ^[a-f0-9]{32}$ ]] || {
+		echo "could not create updater lock token" >&2
+		exit 67
+	}
+	printf '%s\n' "$lock_token" >"$lock_dir/token"
+	chmod 0600 "$lock_dir/token"
 fi
-trap 'rmdir -- "$RELEASE_ROOT/.update-lock"' EXIT
 
+stage=""
+updater_backup=${HEVY_OTEL_UPDATER_BACKUP:-}
+updater_had_previous=${HEVY_OTEL_UPDATER_HAD_PREVIOUS:-false}
+updater_changed=${HEVY_OTEL_UPDATER_CHANGED:-false}
+activation_succeeded=false
+updater_restored=false
+
+restore_updater() {
+	[[ $updater_changed == true && $updater_restored != true ]] || return 0
+	local updater_dir updater_next
+	updater_dir=$(dirname -- "$INSTALL_PATH")
+	if [[ $updater_had_previous == true ]]; then
+		[[ $updater_backup == "$BACKUP_ROOT"/hevy-otel-collector-update.* &&
+			-f $updater_backup && ! -L $updater_backup ]] || {
+			echo "cannot restore the staged updater backup" >&2
+			return 1
+		}
+		updater_next=$(mktemp "$updater_dir/.hevy-otel-collector-update.restore.XXXXXX")
+		install -o root -g root -m 0755 "$updater_backup" "$updater_next"
+		mv -Tf -- "$updater_next" "$INSTALL_PATH"
+		chown root:root "$INSTALL_PATH"
+		chmod 0755 "$INSTALL_PATH"
+	else
+		rm -f -- "$INSTALL_PATH"
+	fi
+	updater_restored=true
+}
+
+cleanup() {
+	local status=$?
+	if [[ $activation_succeeded != true ]]; then
+		restore_updater || true
+	fi
+	if [[ -n $stage && -d $stage ]]; then
+		rm -rf -- "$stage"
+	fi
+	if [[ -f "$lock_dir/token" && $(cat "$lock_dir/token" 2>/dev/null || true) == "$lock_token" ]]; then
+		rm -f -- "$lock_dir/token"
+		rmdir -- "$lock_dir" 2>/dev/null || true
+	fi
+	return "$status"
+}
+trap cleanup EXIT
+
+mkdir -p -- "$RELEASE_ROOT" "$BACKUP_ROOT"
 stage=$(mktemp -d "$RELEASE_ROOT/.stage.XXXXXX")
-cleanup_stage() { rm -rf -- "$stage"; }
-trap 'cleanup_stage; rmdir -- "$RELEASE_ROOT/.update-lock"' EXIT
 curl --fail --location --proto '=https' --tlsv1.2 \
 	--output "$stage/$asset" "$base_url/$asset"
 curl --fail --location --proto '=https' --tlsv1.2 \
@@ -45,77 +123,270 @@ curl --fail --location --proto '=https' --tlsv1.2 \
 (cd "$stage" && sha256sum --check --status SHA256SUMS)
 actual_sha=$(sha256sum "$stage/$asset" | awk '{print tolower($1)}')
 [[ $actual_sha == "$expected_sha" ]] || { echo "checksum argument mismatch" >&2; exit 69; }
+
 mkdir "$stage/unpacked"
-tar -xzf "$stage/$asset" -C "$stage/unpacked" --no-same-owner --no-same-permissions
+python3 - "$stage/$asset" "$stage/unpacked" <<'PY'
+import pathlib
+import sys
+import tarfile
+
+archive = pathlib.Path(sys.argv[1])
+destination = pathlib.Path(sys.argv[2]).resolve()
+expected = {
+    "config/collector.yaml",
+    "manifest.json",
+}
+current = expected | {"scripts/hevy-otel-collector-update"}
+with tarfile.open(archive, "r:gz") as handle:
+    members = handle.getmembers()
+    names = {member.name for member in members}
+    if names not in (expected, current) or len(members) != len(names):
+        raise SystemExit("release archive contains an unexpected file set")
+    for member in members:
+        if not member.isfile():
+            raise SystemExit("release archive contains a non-file member")
+        target = (destination / member.name).resolve()
+        if destination not in target.parents:
+            raise SystemExit("release archive contains a path traversal")
+        handle.extract(member, destination)
+PY
+
 cmp --silent "$stage/manifest.json" "$stage/unpacked/manifest.json" || {
 	echo "standalone manifest does not match the archived manifest" >&2
 	exit 72
 }
-python3 - "$stage/unpacked/manifest.json" "$stage/unpacked/config/collector.yaml" \
-	"$version" "$expected_sha" "$asset" <<'PY'
-import hashlib, json, pathlib, sys
-manifest_path = pathlib.Path(sys.argv[1])
-config_path = pathlib.Path(sys.argv[2])
-version, release_sha, asset = sys.argv[3:]
+
+bundled_updater="$stage/unpacked/scripts/hevy-otel-collector-update"
+candidate_config="$stage/unpacked/config/collector.yaml"
+python3 - "$stage/unpacked/manifest.json" "$candidate_config" "$bundled_updater" \
+	"$version" "$asset" "$expected_sha" "$UPDATER_CONTRACT_ID" \
+	"$UPDATER_CONTRACT_VERSION" "$RELEASE_CONTRACT_ID" "$RELEASE_CONTRACT_VERSION" <<'PY'
+import hashlib
+import json
+import pathlib
+import re
+import sys
+
+manifest_path, config_path, updater_path = map(pathlib.Path, sys.argv[1:4])
+version, asset, release_sha, updater_contract, updater_version, release_contract, release_version = sys.argv[4:]
 manifest = json.loads(manifest_path.read_text())
-if (manifest.get("bundle_version") != version or
-    manifest.get("otelcol_contrib_version") != "0.156.0" or
-    manifest.get("schema_version") != 1 or
-    manifest.get("release_asset") != asset or
-    manifest.get("config_sha256") != hashlib.sha256(config_path.read_bytes()).hexdigest()):
+has_bundled_updater = updater_path.is_file()
+if (
+    manifest.get("bundle_version") != version
+    or manifest.get("otelcol_contrib_version") != "0.156.0"
+    or manifest.get("schema_version") != 1
+    or manifest.get("release_asset") != asset
+    or manifest.get("config_sha256") != hashlib.sha256(config_path.read_bytes()).hexdigest()
+):
     raise SystemExit("invalid manifest")
+if has_bundled_updater:
+    if (
+        manifest.get("collector_release_contract") != release_contract
+        or manifest.get("collector_release_contract_version") != int(release_version)
+        or manifest.get("updater_contract") != updater_contract
+        or manifest.get("updater_contract_version") != int(updater_version)
+        or manifest.get("updater_path") != "scripts/hevy-otel-collector-update"
+        or manifest.get("updater_sha256") != hashlib.sha256(updater_path.read_bytes()).hexdigest()
+    ):
+        raise SystemExit("invalid bundled updater manifest")
+    updater_text = updater_path.read_text()
+    if (
+        f'readonly UPDATER_CONTRACT_ID="{updater_contract}"' not in updater_text
+        or f"readonly UPDATER_CONTRACT_VERSION={updater_version}" not in updater_text
+    ):
+        raise SystemExit("bundled updater contract does not match its manifest")
+    if not re.search(r"^#![^\n]*bash", updater_text):
+        raise SystemExit("bundled updater is not a Bash script")
+else:
+    if any(key in manifest for key in ("updater_contract", "updater_contract_version", "updater_path", "updater_sha256")):
+        raise SystemExit("release manifest declares an updater that is missing from the archive")
+PY
+if [[ -e $bundled_updater && ! -f $bundled_updater || -L $bundled_updater ]]; then
+	echo "release bundled updater is not a regular file" >&2
+	exit 76
+fi
+
+if [[ $reexec_marker != 1 && -f $bundled_updater ]]; then
+	# Save the exact updater that accepted the release before replacing it. The
+	# backup remains timestamped for audit/rollback and is restored if any later
+	# policy or activation step fails.
+	updater_dir=$(dirname -- "$INSTALL_PATH")
+	[[ -d $updater_dir ]] || { echo "updater install directory is missing" >&2; exit 76; }
+	timestamp=$(date -u +%Y%m%dT%H%M%SZ)-$BASHPID
+	updater_backup="$BACKUP_ROOT/hevy-otel-collector-update.$timestamp"
+	if [[ -e $INSTALL_PATH || -L $INSTALL_PATH ]]; then
+		[[ -f $INSTALL_PATH && ! -L $INSTALL_PATH ]] || {
+			echo "refusing to replace a non-regular installed updater" >&2
+			exit 76
+		}
+		cp -a -- "$INSTALL_PATH" "$updater_backup"
+		chown root:root "$updater_backup"
+		chmod 0755 "$updater_backup"
+		updater_had_previous=true
+	else
+		updater_had_previous=false
+	fi
+	updater_next=$(mktemp "$updater_dir/.hevy-otel-collector-update.next.XXXXXX")
+	install -o root -g root -m 0755 "$bundled_updater" "$updater_next"
+	mv -Tf -- "$updater_next" "$INSTALL_PATH"
+	chown root:root "$INSTALL_PATH"
+	chmod 0755 "$INSTALL_PATH"
+	[[ $(sha256sum "$INSTALL_PATH" | awk '{print tolower($1)}') == "$(sha256sum "$bundled_updater" | awk '{print tolower($1)}')" ]] || {
+		echo "installed updater checksum verification failed" >&2
+		exit 76
+	}
+	updater_changed=true
+	# The stage is no longer needed; keep the lock and carry the backup through
+	# the exec so the new updater can roll both files back as one transaction.
+	rm -rf -- "$stage"
+	stage=""
+	export HEVY_OTEL_UPDATER_REEXEC=1
+	export HEVY_OTEL_UPDATE_LOCK_TOKEN="$lock_token"
+	export HEVY_OTEL_UPDATER_BACKUP="$updater_backup"
+	export HEVY_OTEL_UPDATER_HAD_PREVIOUS="$updater_had_previous"
+	export HEVY_OTEL_UPDATER_CHANGED="$updater_changed"
+	exec "$INSTALL_PATH" "$@"
+fi
+
+if [[ $updater_changed == true ]]; then
+	[[ $updater_backup == "$BACKUP_ROOT"/hevy-otel-collector-update.* &&
+		-f $updater_backup && ! -L $updater_backup ]] || {
+		echo "invalid updater backup marker" >&2
+		exit 76
+	}
+fi
+
+# Keep the release channel aligned with the Hevy observability topology. The
+# manifest's stable contract identifies the policy family; this parser checks
+# structure and destination roles rather than brittle processor line text. A
+# legacy bundle is still a valid rollback target, so it is checked against the
+# stable destination contract without requiring the newer cardinality guard.
+bundle_kind=legacy
+[[ -f $bundled_updater ]] && bundle_kind=current
+python3 - "$candidate_config" "$bundle_kind" <<'PY'
+import pathlib
+import re
+import sys
+
+text = pathlib.Path(sys.argv[1]).read_text()
+enforce_cardinality = sys.argv[2] == "current"
+if re.search(r"clickhouse|tiny" + "bird", text, re.IGNORECASE):
+    raise SystemExit("refusing collector bundle that references a retired exporter")
+lines = text.splitlines()
+
+
+def section(start, indent):
+    body = []
+    for line in lines[start + 1:]:
+        if line.strip() and len(line) - len(line.lstrip()) <= indent:
+            break
+        body.append(line)
+    return body
+
+
+def find_section(name, indent=0):
+    marker = " " * indent + name + ":"
+    for index, line in enumerate(lines):
+        if line == marker:
+            return index, section(index, indent)
+    return None, []
+
+
+exporters_index, exporters_body = find_section("exporters")
+if exporters_index is None:
+    raise SystemExit("exporters section is missing")
+exporter_blocks = {}
+current_name = None
+for line in exporters_body:
+    match = re.match(r"^  ([^:\s][^:]*):\s*$", line)
+    if match:
+        current_name = match.group(1)
+        exporter_blocks[current_name] = []
+    elif current_name is not None:
+        exporter_blocks[current_name].append(line)
+for required in ("otlp/tempo", "otlphttp/loki", "otlphttp/victoriametrics_hevy"):
+    if required not in exporter_blocks:
+        raise SystemExit(f"required exporter is missing: {required}")
+if not re.search(r"^    endpoint:\s*\S+", "\n".join(exporter_blocks["otlp/tempo"]), re.MULTILINE):
+    raise SystemExit("Tempo exporter endpoint is missing")
+if not re.search(r"^    endpoint:\s*\"?https?://[^\"\s]+/otlp\"?\s*$", "\n".join(exporter_blocks["otlphttp/loki"]), re.MULTILINE):
+    raise SystemExit("Loki exporter endpoint is missing")
+if not re.search(r"^    metrics_endpoint:\s*\$\{OTEL_HEVY_VM_METRICS_ENDPOINT\}\s*$", "\n".join(exporter_blocks["otlphttp/victoriametrics_hevy"]), re.MULTILINE):
+    raise SystemExit("Hevy VictoriaMetrics exporter must use its environment endpoint")
+
+service_index, service_body = find_section("service")
+if service_index is None:
+    raise SystemExit("service section is missing")
+pipelines_relative = next((i for i, line in enumerate(service_body) if line == "  pipelines:"), None)
+if pipelines_relative is None:
+    raise SystemExit("service pipelines section is missing")
+pipelines_start = service_index + 1 + pipelines_relative
+pipelines_body = section(pipelines_start, 2)
+pipeline_blocks = {}
+current_name = None
+for line in pipelines_body:
+    match = re.match(r"^    ([^:\s][^:]*):\s*$", line)
+    if match:
+        current_name = match.group(1)
+        pipeline_blocks[current_name] = []
+    elif current_name is not None:
+        pipeline_blocks[current_name].append(line)
+
+
+def list_field(body, name):
+    match = re.search(rf"^      {re.escape(name)}:\s*\[(.*?)\]\s*$", "\n".join(body), re.MULTILINE)
+    return [] if match is None else [item.strip() for item in match.group(1).split(",") if item.strip()]
+
+
+tempo = [name for name, body in pipeline_blocks.items() if "otlp/tempo" in list_field(body, "exporters")]
+loki = [name for name, body in pipeline_blocks.items() if "otlphttp/loki" in list_field(body, "exporters")]
+metrics = [(name, body) for name, body in pipeline_blocks.items() if "otlphttp/victoriametrics_hevy" in list_field(body, "exporters")]
+if not tempo or not loki or len(metrics) != 1:
+    raise SystemExit("required Tempo/Loki/Hevy metrics pipeline roles are missing")
+metrics_processors = list_field(metrics[0][1], "processors")
+required_processors = ["memory_limiter", "filter/hevy_metrics", "batch"]
+if enforce_cardinality:
+    required_processors.insert(2, "transform/hevy_metrics_cardinality")
+if any(processor not in metrics_processors for processor in required_processors):
+    raise SystemExit("Hevy metrics pipeline must apply cardinality protection before batching")
+processor_positions = [metrics_processors.index(processor) for processor in required_processors]
+if processor_positions != sorted(processor_positions):
+    raise SystemExit("Hevy metrics pipeline processors are out of order")
 PY
 
-# Keep the release channel aligned with the Hevy observability topology.  A
-# signed upstream bundle must not be allowed to silently restore a retired
-# exporter or omit the dedicated 90-day metrics destination.
-candidate_config="$stage/unpacked/config/collector.yaml"
-if grep -Eqi 'clickhouse|tinybird' "$candidate_config"; then
-	echo "refusing collector bundle that references a retired exporter" >&2
-	exit 74
-fi
-exporter_config=$(awk '
-	/^exporters:$/ {in_exporters=1}
-	in_exporters && /^service:$/ {exit}
-	in_exporters {print}
-' "$candidate_config")
-pipeline_config=$(awk '
-	/^service:$/ {in_service=1}
-	in_service && /^  telemetry:$/ {exit}
-	in_service {print}
-' "$candidate_config")
-metrics_pipeline_count=$(printf '%s\n' "$pipeline_config" | grep -Ec '^    metrics(/|:)' || true)
-if ! printf '%s\n' "$exporter_config" | grep -Fqx '  otlphttp/victoriametrics_hevy:' ||
-	! printf '%s\n' "$exporter_config" | grep -Fqx '    metrics_endpoint: ${OTEL_HEVY_VM_METRICS_ENDPOINT}' ||
-	[[ $metrics_pipeline_count != 1 ]] ||
-	! printf '%s\n' "$pipeline_config" | grep -Fqx '    metrics/hevy_victoriametrics:' ||
-	! printf '%s\n' "$pipeline_config" | grep -Fqx '      processors: [memory_limiter, filter/hevy_metrics, transform/hevy_metrics_cardinality, batch]' ||
-	! printf '%s\n' "$pipeline_config" | grep -Fqx '      exporters: [otlphttp/victoriametrics_hevy]' ||
-	! printf '%s\n' "$pipeline_config" | grep -Fqx '      exporters: [otlp/tempo, otlphttp/honeycomb]' ||
-	! printf '%s\n' "$pipeline_config" | grep -Fqx '      exporters: [otlphttp/loki]'; then
-	echo "refusing collector bundle without the required Tempo/Loki/Hevy metrics pipelines" >&2
-	exit 75
-fi
 if [[ -e $release_dir && ! -d $release_dir ]]; then
 	echo "release path is not a directory: $release_dir" >&2
 	exit 68
 fi
 if [[ -d $release_dir ]]; then
-	cmp --silent "$release_dir/config.yaml" "$stage/unpacked/config/collector.yaml" &&
-		cmp --silent "$release_dir/manifest.json" "$stage/unpacked/manifest.json" || {
+	if ! cmp --silent "$release_dir/config.yaml" "$candidate_config" ||
+		! cmp --silent "$release_dir/manifest.json" "$stage/unpacked/manifest.json"; then
 		echo "existing release differs from the verified immutable release" >&2
 		exit 73
-	}
+	fi
+	if [[ -f $bundled_updater && ! -f "$release_dir/updater" ]]; then
+		echo "retained release is missing its immutable updater" >&2
+		exit 73
+	fi
+	if [[ -e "$release_dir/updater" ]]; then
+		if [[ ! -f $bundled_updater ]] || ! cmp --silent "$release_dir/updater" "$bundled_updater"; then
+			echo "existing release updater differs from the verified immutable release" >&2
+			exit 73
+		fi
+	fi
 	printf 're-activating retained release %s\n' "$version"
 else
 	assembled_release="$stage/release"
 	mkdir "$assembled_release"
-	install -m 0644 "$stage/unpacked/config/collector.yaml" "$assembled_release/config.yaml"
-	install -m 0644 "$stage/unpacked/manifest.json" "$assembled_release/manifest.json"
+	install -o root -g root -m 0644 "$candidate_config" "$assembled_release/config.yaml"
+	install -o root -g root -m 0644 "$stage/unpacked/manifest.json" "$assembled_release/manifest.json"
+	if [[ -f $bundled_updater ]]; then
+		install -o root -g root -m 0755 "$bundled_updater" "$assembled_release/updater"
+	fi
 	mv -T -- "$assembled_release" "$release_dir"
 fi
 
-timestamp=$(date -u +%Y%m%dT%H%M%SZ)
+timestamp=$(date -u +%Y%m%dT%H%M%SZ)-$BASHPID
 backup="$BACKUP_ROOT/config.yaml.$timestamp"
 had_previous_config=false
 if [[ -e $CONFIG_PATH || -L $CONFIG_PATH ]]; then
@@ -123,13 +394,14 @@ if [[ -e $CONFIG_PATH || -L $CONFIG_PATH ]]; then
 	had_previous_config=true
 fi
 rollback() {
-	echo "activation failed; restoring $backup" >&2
+	echo "activation failed; restoring ${backup:-no prior config}" >&2
 	if [[ $had_previous_config == true ]]; then
 		ln -s -- "$backup" "${CONFIG_PATH}.rollback"
 		mv -Tf -- "${CONFIG_PATH}.rollback" "$CONFIG_PATH"
 	else
 		rm -f -- "$CONFIG_PATH"
 	fi
+	restore_updater || true
 	systemctl restart otelcol-contrib.service || true
 }
 ln -s -- "$release_dir/config.yaml" "${CONFIG_PATH}.next"
@@ -150,4 +422,6 @@ if [[ $healthy != true ]]; then
 	rollback
 	exit 71
 fi
-printf 'activated collector bundle %s (%s); backup=%s\n' "$version" "$expected_sha" "$backup"
+activation_succeeded=true
+printf 'activated collector bundle %s (%s); backup=%s; updater_backup=%s\n' \
+	"$version" "$expected_sha" "$backup" "${updater_backup:-none}"

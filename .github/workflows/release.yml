@@ -105,12 +105,25 @@ jobs:
           manifest = json.loads(pathlib.Path(sys.argv[1]).read_text())
           with tarfile.open(sys.argv[2], "r:gz") as archive:
               config = archive.extractfile("config/collector.yaml").read()
+              updater = archive.extractfile("scripts/hevy-otel-collector-update").read()
+              if sorted(archive.getnames()) != [
+                  "config/collector.yaml",
+                  "manifest.json",
+                  "scripts/hevy-otel-collector-update",
+              ]:
+                  raise SystemExit("published archive contains an unexpected file set")
           if (manifest.get("bundle_version") != sys.argv[4].removeprefix("v") or
               manifest.get("source_commit") != sys.argv[3] or
               manifest.get("release_asset") != sys.argv[5] or
               manifest.get("otelcol_contrib_version") != "0.156.0" or
               manifest.get("schema_version") != 1 or
-              manifest.get("config_sha256") != hashlib.sha256(config).hexdigest()):
+              manifest.get("config_sha256") != hashlib.sha256(config).hexdigest() or
+              manifest.get("collector_release_contract") != "hevy-observability-v1" or
+              manifest.get("collector_release_contract_version") != 1 or
+              manifest.get("updater_contract") != "hevy-otel-collector-updater-v1" or
+              manifest.get("updater_contract_version") != 1 or
+              manifest.get("updater_sha256") != hashlib.sha256(updater).hexdigest() or
+              manifest.get("updater_path") != "scripts/hevy-otel-collector-update"):
               raise SystemExit("published manifest does not match this release")
           PY
 

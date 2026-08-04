@@ -77,6 +77,13 @@ host key; CT 124 must pin the gateway deployment key. The OS shell wrapper on
 CT 100 and the forced-command wrapper on CT 124, not the Tailscale policy,
 enforce their respective single-command boundaries.
 
+The updater is the release bootstrap boundary. Before the first release that
+contains a bundled updater, install this repository's updater once through the
+existing privileged maintenance path and verify its checksum and mode. Future
+verified bundles carry the updater payload and atomically update it before
+configuration activation, so updater changes do not require a new SSH command,
+new key, or broader gateway privilege.
+
 The workflow uses workload identity federation (`id-token: write`) and never a
 long-lived Tailscale auth key. It pins `tailscale/github-action` at audited v4
 commit `306e68a486fd2350f2bfc3b19fcd143891a4a2d8`.

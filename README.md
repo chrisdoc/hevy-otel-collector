@@ -10,15 +10,21 @@ gateway, Tailscale policy, and environment prerequisites are configured.
 1. Review and merge a configuration change to `main`. Pull requests only run
    validation; they never release or promote.
 2. The serialized release workflow creates `v<VERSION>`, packages the exact
-   merge commit, and records the archive checksum in the release assets.
+   merge commit, the secret-free updater payload, and stable release-contract
+   metadata, then records the archive checksum in the release assets.
 3. After approval by the protected `otel-production` environment, CI joins
    Tailscale with OIDC and sends the fixed gateway command. It does not receive
    a Tailscale auth key.
 4. The CT 100 gateway and CT 124 Collector both download and verify the same
    public GitHub release. CT 124 keeps its secrets in
-   `/etc/otelcol-contrib/otelcol-contrib.conf`, stages the release, activates
-   atomically, restarts the service, and requires a local health response.
-5. If activation fails, CT 124 restores the timestamped prior configuration.
+   `/etc/otelcol-contrib/otelcol-contrib.conf`, stages the release, verifies
+   the bundled updater contract, atomically installs that updater, and
+   re-executes it before applying the configuration policy.
+5. The updater activates atomically, restarts the service, requires a local
+   health response, and restores both the timestamped prior configuration and
+   updater if activation fails. Legacy bundles without an updater remain
+   usable for deliberate rollback when they still satisfy the active Tempo,
+   Loki, and Hevy VictoriaMetrics topology.
    See [rollback](docs/rollback.md).
 
 Local validation requires Bash and Python 3:
@@ -52,3 +58,9 @@ and synthetic environment values. See [the architecture](docs/architecture.md)
 and [Tailscale prerequisites](docs/tailscale-prerequisites.md) before enabling
 promotion. CT 100 isolation is an external prerequisite and is not complete
 merely because this repository exists.
+
+The first self-updating release requires a one-time installation of this
+repository's updater on CT 124 through the existing privileged maintenance
+path. After that bootstrap, each verified bundle carries and atomically
+updates the updater itself; no new SSH command or broader gateway privilege is
+needed for future updater changes.

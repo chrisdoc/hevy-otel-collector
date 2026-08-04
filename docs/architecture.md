@@ -3,11 +3,13 @@
 This repository publishes an immutable `v<version>` release for the
 `chrisdoc/hevy-otel-collector` repository. A release contains:
 
-- `hevy-otel-collector-<version>.tar.gz`, containing only `config/collector.yaml`
-  and its manifest;
+- `hevy-otel-collector-<version>.tar.gz`, containing only
+  `config/collector.yaml`, `manifest.json`, and the secret-free
+  `scripts/hevy-otel-collector-update` payload;
 - `SHA256SUMS`, covering both the archive and standalone manifest; and
-- `manifest.json`, which binds bundle version, source commit, configuration hash,
-  schema version, release asset name, and `otelcol-contrib` `0.156.0`.
+- `manifest.json`, which binds bundle version, source commit, configuration and
+  updater hashes, stable release/updater contract versions, schema version,
+  release asset name, and `otelcol-contrib` `0.156.0`.
 
 The CI runner becomes the tagged, ephemeral Tailscale identity
 `tag:ci-otel-deployer` through GitHub OIDC federation. It can issue exactly one
@@ -22,14 +24,21 @@ The gateway downloads and verifies the public release before it uses a
 pinned-host-key SSH connection to `otel-deploy@192.168.86.124`. That restricted
 account can invoke only the Collector updater. CT 124 independently downloads,
 checks `SHA256SUMS`, verifies the CI-provided archive hash, checks the manifest,
-then stages the configuration under `/var/lib/hevy-otel-collector/releases/<version>`.
+then stages the configuration and updater under
+`/var/lib/hevy-otel-collector/releases/<version>`. The installed updater
+verifies the bundle before atomically replacing its own root-owned file and
+re-executing with the original arguments. The re-executed updater applies the
+stable structural policy and only then activates the configuration.
 
 Activation atomically replaces `/etc/otelcol-contrib/config.yaml` with a symlink
 to the staged config. The environment file remains
 `/etc/otelcol-contrib/otelcol-contrib.conf` and is never changed by a release.
 The updater restarts `otelcol-contrib.service`, probes `127.0.0.1:13133`, and
-restores a timestamped backup on failure. Configuration releases are retained;
-no data directory or exporter buffer is deleted.
+restores timestamped configuration and updater backups on failure.
+Configuration releases are retained; no data directory or exporter buffer is
+deleted. Bundles produced before the updater payload was introduced remain
+valid rollback targets when they still satisfy the active destination contract;
+bundles that reference a retired exporter continue to fail closed.
 
 The release configuration routes traces to Tempo, logs to Loki, and only
 `service.name == "hevy-mcp"` metrics to the dedicated 90-day VictoriaMetrics
