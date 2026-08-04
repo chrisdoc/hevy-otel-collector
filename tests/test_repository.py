@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -111,16 +112,39 @@ class RepositoryTests(unittest.TestCase):
     def test_collector_updater_enforces_observability_destinations(self) -> None:
         updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
         self.assertIn("refusing collector bundle that references a retired exporter", updater)
-        self.assertIn("refusing collector bundle without the required Tempo/Loki/Hevy metrics pipelines", updater)
-        self.assertIn("pipeline_config=$(awk", updater)
-        self.assertIn("metrics_pipeline_count", updater)
-        self.assertIn(
+        self.assertIn("required Tempo/Loki/Hevy metrics pipeline roles are missing", updater)
+        self.assertIn('readonly UPDATER_CONTRACT_ID="hevy-otel-collector-updater-v1"', updater)
+        self.assertIn('readonly RELEASE_CONTRACT_ID="hevy-observability-v1"', updater)
+        self.assertIn("bundled_updater=", updater)
+        self.assertIn("HEVY_OTEL_UPDATER_REEXEC", updater)
+        self.assertIn("restore_updater", updater)
+        self.assertIn("required_processors", updater)
+        self.assertNotIn(
             "processors: [memory_limiter, filter/hevy_metrics, "
             "transform/hevy_metrics_cardinality, batch]",
             updater,
         )
         self.assertIn("otlphttp/victoriametrics_hevy", updater)
         self.assertIn("OTEL_HEVY_VM_METRICS_ENDPOINT", updater)
+
+    def test_collector_updater_accepts_legacy_bundles_for_rollback(self) -> None:
+        updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
+        self.assertIn('expected = {', updater)
+        self.assertIn('current = expected | {"scripts/hevy-otel-collector-update"}', updater)
+        self.assertIn("has_bundled_updater", updater)
+        self.assertIn("release manifest declares an updater that is missing from the archive", updater)
+        self.assertIn("Bundles produced before the updater payload was introduced remain", (ROOT / "docs/rollback.md").read_text())
+
+    def test_collector_updater_self_update_rolls_back_both_files(self) -> None:
+        updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
+        for required in (
+            'updater_backup="$BACKUP_ROOT/hevy-otel-collector-update.',
+            'export HEVY_OTEL_UPDATER_BACKUP=',
+            'export HEVY_OTEL_UPDATER_CHANGED=',
+            'restore_updater || true',
+            'activation_succeeded=true',
+        ):
+            self.assertIn(required, updater)
 
     def test_retained_release_can_be_reactivated_only_when_unchanged(self) -> None:
         updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
@@ -131,8 +155,9 @@ class RepositoryTests(unittest.TestCase):
     def test_new_release_is_assembled_then_atomically_renamed(self) -> None:
         updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
         self.assertIn('assembled_release="$stage/release"', updater)
-        self.assertIn('install -m 0644 "$stage/unpacked/config/collector.yaml" "$assembled_release/config.yaml"', updater)
-        self.assertIn('install -m 0644 "$stage/unpacked/manifest.json" "$assembled_release/manifest.json"', updater)
+        self.assertIn('install -o root -g root -m 0644 "$candidate_config" "$assembled_release/config.yaml"', updater)
+        self.assertIn('install -o root -g root -m 0644 "$stage/unpacked/manifest.json" "$assembled_release/manifest.json"', updater)
+        self.assertIn('install -o root -g root -m 0755 "$bundled_updater" "$assembled_release/updater"', updater)
         self.assertIn('mv -T -- "$assembled_release" "$release_dir"', updater)
         self.assertNotIn('mkdir "$release_dir"', updater)
 
@@ -312,15 +337,33 @@ class RepositoryTests(unittest.TestCase):
             manifest["config_sha256"],
             hashlib.sha256((ROOT / "config/collector.yaml").read_bytes()).hexdigest(),
         )
+        updater_path = ROOT / "scripts/hevy-otel-collector-update"
+        self.assertEqual(
+            manifest["updater_sha256"],
+            hashlib.sha256(updater_path.read_bytes()).hexdigest(),
+        )
+        self.assertEqual(manifest["collector_release_contract"], "hevy-observability-v1")
+        self.assertEqual(manifest["collector_release_contract_version"], 1)
+        self.assertEqual(manifest["updater_contract"], "hevy-otel-collector-updater-v1")
+        self.assertEqual(manifest["updater_contract_version"], 1)
+        self.assertEqual(manifest["updater_path"], "scripts/hevy-otel-collector-update")
         sums = (output / "SHA256SUMS").read_text()
         self.assertIn(hashlib.sha256(asset.read_bytes()).hexdigest(), sums)
         with tarfile.open(asset, "r:gz") as archive:
-            self.assertEqual(sorted(archive.getnames()), ["config/collector.yaml", "manifest.json"])
-            for member in archive.getmembers():
-                self.assertEqual(member.mode, 0o644)
+            self.assertEqual(
+                sorted(archive.getnames()),
+                ["config/collector.yaml", "manifest.json", "scripts/hevy-otel-collector-update"],
+            )
+            members = {member.name: member for member in archive.getmembers()}
+            self.assertEqual(members["config/collector.yaml"].mode, 0o644)
+            self.assertEqual(members["manifest.json"].mode, 0o644)
+            self.assertEqual(members["scripts/hevy-otel-collector-update"].mode, 0o755)
             bundled = archive.extractfile("manifest.json")
             self.assertIsNotNone(bundled)
             self.assertEqual(json.load(bundled), manifest)
+            bundled_updater = archive.extractfile("scripts/hevy-otel-collector-update")
+            self.assertIsNotNone(bundled_updater)
+            self.assertEqual(bundled_updater.read(), updater_path.read_bytes())
             config = archive.extractfile("config/collector.yaml")
             self.assertIsNotNone(config)
             self.assertNotIn("tiny" + "bird", config.read().decode().lower())
@@ -329,6 +372,125 @@ class RepositoryTests(unittest.TestCase):
             packaged_config = config.read().decode().lower()
             self.assertNotIn("clickhouse", packaged_config)
             self.assertNotIn("tiny" + "bird", packaged_config)
+
+    def test_self_updater_bootstraps_a_changed_installed_copy(self) -> None:
+        source = (ROOT / "scripts/hevy-otel-collector-update").read_text()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            release_files = root / "release-files"
+            release_files.mkdir()
+            install_dir = root / "install"
+            install_dir.mkdir()
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            release_root = root / "releases"
+            backup_root = root / "backups"
+            config_path = root / "active-config.yaml"
+            install_path = install_dir / "hevy-otel-collector-update"
+
+            def sandbox_script(script: str) -> str:
+                replacements = {
+                    'readonly RELEASE_ROOT="/var/lib/hevy-otel-collector/releases"':
+                        f'readonly RELEASE_ROOT="{release_root}"',
+                    'readonly CONFIG_PATH="/etc/otelcol-contrib/config.yaml"':
+                        f'readonly CONFIG_PATH="{config_path}"',
+                    'readonly BACKUP_ROOT="/var/lib/hevy-otel-collector/backups"':
+                        f'readonly BACKUP_ROOT="{backup_root}"',
+                    'readonly HEALTH_URL="http://127.0.0.1:13133/"':
+                        'readonly HEALTH_URL="http://health.local/"',
+                    'readonly INSTALL_PATH="/usr/local/sbin/hevy-otel-collector-update"':
+                        f'readonly INSTALL_PATH="{install_path}"',
+                    '[[ ${EUID:-$(id -u)} == 0 ]] || { echo "must run as root" >&2; exit 65; }':
+                        ':',
+                    'install -o root -g root': 'install',
+                    'chown root:root "$updater_backup"': ':',
+                    'chown root:root "$INSTALL_PATH"': ':',
+                }
+                for old, new in replacements.items():
+                    self.assertIn(old, script)
+                    script = script.replace(old, new)
+                return script
+
+            bundled = sandbox_script(source).encode()
+            stale = bundled + b"\n# stale installed copy\n"
+            install_path.write_bytes(stale)
+            install_path.chmod(0o755)
+
+            config = (ROOT / "config/collector.yaml").read_bytes()
+            version = "9.9.9"
+            asset_name = f"hevy-otel-collector-{version}.tar.gz"
+            manifest = {
+                "bundle_version": version,
+                "collector_release_contract": "hevy-observability-v1",
+                "collector_release_contract_version": 1,
+                "config_sha256": hashlib.sha256(config).hexdigest(),
+                "otelcol_contrib_version": "0.156.0",
+                "release_asset": asset_name,
+                "schema_version": 1,
+                "source_commit": "fixture",
+                "updater_contract": "hevy-otel-collector-updater-v1",
+                "updater_contract_version": 1,
+                "updater_path": "scripts/hevy-otel-collector-update",
+                "updater_sha256": hashlib.sha256(bundled).hexdigest(),
+            }
+            manifest_bytes = (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode()
+            archive = release_files / asset_name
+            with tarfile.open(archive, "w:gz") as handle:
+                for name, data, mode in (
+                    ("config/collector.yaml", config, 0o644),
+                    ("manifest.json", manifest_bytes, 0o644),
+                    ("scripts/hevy-otel-collector-update", bundled, 0o755),
+                ):
+                    info = tarfile.TarInfo(name)
+                    info.size = len(data)
+                    info.mode = mode
+                    info.uid = info.gid = 0
+                    info.uname = info.gname = "root"
+                    handle.addfile(info, io.BytesIO(data))
+            (release_files / "manifest.json").write_bytes(manifest_bytes)
+            (release_files / "SHA256SUMS").write_text(
+                f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  {asset_name}\n"
+                f"{hashlib.sha256(manifest_bytes).hexdigest()}  manifest.json\n"
+            )
+
+            (fake_bin / "curl").write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, pathlib, sys\n"
+                "args = sys.argv[1:]\n"
+                "if '--output' in args:\n"
+                "    output = pathlib.Path(args[args.index('--output') + 1])\n"
+                "    name = args[-1].rsplit('/', 1)[-1]\n"
+                "    output.write_bytes((pathlib.Path(os.environ['FIXTURE']) / name).read_bytes())\n"
+            )
+            (fake_bin / "curl").chmod(0o755)
+            (fake_bin / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n")
+            (fake_bin / "systemctl").chmod(0o755)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}:{env['PATH']}"
+            env["FIXTURE"] = str(release_files)
+            for name in (
+                "HEVY_OTEL_UPDATER_REEXEC",
+                "HEVY_OTEL_UPDATE_LOCK_TOKEN",
+                "HEVY_OTEL_UPDATER_BACKUP",
+                "HEVY_OTEL_UPDATER_HAD_PREVIOUS",
+                "HEVY_OTEL_UPDATER_CHANGED",
+            ):
+                env.pop(name, None)
+            result = subprocess.run(
+                [str(install_path), "--version", version, "--sha256", hashlib.sha256(archive.read_bytes()).hexdigest()],
+                cwd=ROOT,
+                env=env,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(install_path.read_bytes(), bundled)
+            self.assertTrue(config_path.is_symlink())
+            self.assertEqual(config_path.resolve(), release_root / version / "config.yaml")
+            self.assertTrue(list(backup_root.glob("hevy-otel-collector-update.*")))
+            self.assertFalse((release_root / ".update-lock").exists())
 
     def test_workflow_splits_release_and_protected_promotion_permissions(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
@@ -342,6 +504,10 @@ class RepositoryTests(unittest.TestCase):
             "validate --config=/etc/otelcol-contrib/config.yaml",
             "Create or verify the exact immutable tag",
             "gh release download",
+            'scripts/hevy-otel-collector-update',
+            'manifest.get("collector_release_contract")',
+            'manifest.get("updater_contract")',
+            'manifest.get("updater_sha256")',
             "published manifest does not match this release",
             'git config user.name "hevy-otel-collector release"',
             "repos/$GITHUB_REPOSITORY/git/tags/$object_sha",

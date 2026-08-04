@@ -65,17 +65,16 @@ metrics_pipeline_end = text.find("  telemetry:\n", metrics_pipeline_start)
 if metrics_pipeline_start == -1 or metrics_pipeline_end == -1:
     raise SystemExit("Hevy metrics pipeline is missing")
 metrics_pipeline = text[metrics_pipeline_start:metrics_pipeline_end]
-for earlier, later in (
-    ("filter/hevy_metrics", "transform/hevy_metrics_cardinality"),
-    ("transform/hevy_metrics_cardinality", "batch"),
-):
-    if metrics_pipeline.index(earlier) >= metrics_pipeline.index(later):
-        raise SystemExit(f"Hevy metrics processor order must be {earlier} before {later}")
-if (
-    "processors: [memory_limiter, filter/hevy_metrics, "
-    "transform/hevy_metrics_cardinality, batch]"
-) not in metrics_pipeline:
+processors_match = re.search(r"^      processors: \[(.*?)\]$", metrics_pipeline, re.MULTILINE)
+if processors_match is None:
+    raise SystemExit("Hevy metrics processor list is missing")
+processors = [item.strip() for item in processors_match.group(1).split(",")]
+required_processors = ("memory_limiter", "filter/hevy_metrics", "transform/hevy_metrics_cardinality", "batch")
+if any(processor not in processors for processor in required_processors):
     raise SystemExit("Hevy metrics processor list does not enforce cardinality protection")
+positions = [processors.index(processor) for processor in required_processors]
+if positions != sorted(positions):
+    raise SystemExit("Hevy metrics processor order must retain cardinality protection before batch")
 
 if re.search(r"Bearer\s+(?!\$\{OTEL_INGEST_BEARER_TOKEN\})[A-Za-z0-9._~-]{12,}", text):
     raise SystemExit("config contains a bearer token literal")
