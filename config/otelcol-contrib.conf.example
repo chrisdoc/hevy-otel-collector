@@ -2,3 +2,4 @@
 # there. This repository deliberately ships no credentials.
 OTEL_INGEST_BEARER_TOKEN=REPLACE_AT_DEPLOY_TIME
 OTEL_HONEYCOMB_TEAM=REPLACE_AT_DEPLOY_TIME
+OTEL_HEVY_VM_METRICS_ENDPOINT=http://192.168.86.213:8429/opentelemetry/v1/metrics

@@ -65,6 +65,37 @@ if (manifest.get("bundle_version") != version or
     manifest.get("config_sha256") != hashlib.sha256(config_path.read_bytes()).hexdigest()):
     raise SystemExit("invalid manifest")
 PY
+
+# Keep the release channel aligned with the Hevy observability topology.  A
+# signed upstream bundle must not be allowed to silently restore a retired
+# exporter or omit the dedicated 90-day metrics destination.
+candidate_config="$stage/unpacked/config/collector.yaml"
+if grep -Eqi 'clickhouse|tinybird' "$candidate_config"; then
+	echo "refusing collector bundle that references a retired exporter" >&2
+	exit 74
+fi
+exporter_config=$(awk '
+	/^exporters:$/ {in_exporters=1}
+	in_exporters && /^service:$/ {exit}
+	in_exporters {print}
+' "$candidate_config")
+pipeline_config=$(awk '
+	/^service:$/ {in_service=1}
+	in_service && /^  telemetry:$/ {exit}
+	in_service {print}
+' "$candidate_config")
+metrics_pipeline_count=$(printf '%s\n' "$pipeline_config" | grep -Ec '^    metrics(/|:)' || true)
+if ! printf '%s\n' "$exporter_config" | grep -Fqx '  otlphttp/victoriametrics_hevy:' ||
+	! printf '%s\n' "$exporter_config" | grep -Fqx '    metrics_endpoint: ${OTEL_HEVY_VM_METRICS_ENDPOINT}' ||
+	[[ $metrics_pipeline_count != 1 ]] ||
+	! printf '%s\n' "$pipeline_config" | grep -Fqx '    metrics/hevy_victoriametrics:' ||
+	! printf '%s\n' "$pipeline_config" | grep -Fqx '      processors: [memory_limiter, filter/hevy_metrics, batch]' ||
+	! printf '%s\n' "$pipeline_config" | grep -Fqx '      exporters: [otlphttp/victoriametrics_hevy]' ||
+	! printf '%s\n' "$pipeline_config" | grep -Fqx '      exporters: [otlp/tempo, otlphttp/honeycomb]' ||
+	! printf '%s\n' "$pipeline_config" | grep -Fqx '      exporters: [otlphttp/loki]'; then
+	echo "refusing collector bundle without the required Tempo/Loki/Hevy metrics pipelines" >&2
+	exit 75
+fi
 if [[ -e $release_dir && ! -d $release_dir ]]; then
 	echo "release path is not a directory: $release_dir" >&2
 	exit 68

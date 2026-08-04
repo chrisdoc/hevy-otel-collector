@@ -32,17 +32,25 @@ class RepositoryTests(unittest.TestCase):
             "file_storage/honeycomb:",
             "authenticator: bearertokenauth",
             "syslog:",
-            "clickhouse:",
             "otlphttp/loki:",
             "otlp/tempo:",
+            "otlphttp/victoriametrics_hevy",
+            "filter/hevy_metrics",
+            "metrics/hevy_victoriametrics:",
             "resource/router:",
             "prometheus:",
             'set(resource.attributes["service.version"]',
             'set(resource.attributes["service.name"], "hevy-worker")',
-            "exporters: [clickhouse, otlp/tempo, otlphttp/honeycomb]",
-            "exporters: [clickhouse]",
+            "exporters: [otlp/tempo, otlphttp/honeycomb]",
+            "exporters: [otlphttp/loki]",
+            "exporters: [otlphttp/victoriametrics_hevy]",
         ):
             self.assertIn(required, config)
+
+    def test_retired_exporters_have_no_pipeline_references(self) -> None:
+        config = (ROOT / "config/collector.yaml").read_text().lower()
+        self.assertNotIn("clickhouse", config)
+        self.assertNotIn("tiny" + "bird", config)
 
     def test_removed_exporter_has_no_distribution_references(self) -> None:
         forbidden = "tiny" + "bird"
@@ -90,6 +98,16 @@ class RepositoryTests(unittest.TestCase):
             self.assertIn('"$base_url/manifest.json"', script, name)
             self.assertIn("sha256sum --check --status SHA256SUMS", script, name)
             self.assertIn("standalone manifest does not match the archived manifest", script, name)
+
+    def test_collector_updater_enforces_observability_destinations(self) -> None:
+        updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
+        self.assertIn("refusing collector bundle that references a retired exporter", updater)
+        self.assertIn("refusing collector bundle without the required Tempo/Loki/Hevy metrics pipelines", updater)
+        self.assertIn("pipeline_config=$(awk", updater)
+        self.assertIn("metrics_pipeline_count", updater)
+        self.assertIn("processors: [memory_limiter, filter/hevy_metrics, batch]", updater)
+        self.assertIn("otlphttp/victoriametrics_hevy", updater)
+        self.assertIn("OTEL_HEVY_VM_METRICS_ENDPOINT", updater)
 
     def test_retained_release_can_be_reactivated_only_when_unchanged(self) -> None:
         updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
@@ -293,6 +311,11 @@ class RepositoryTests(unittest.TestCase):
             config = archive.extractfile("config/collector.yaml")
             self.assertIsNotNone(config)
             self.assertNotIn("tiny" + "bird", config.read().decode().lower())
+            config = archive.extractfile("config/collector.yaml")
+            self.assertIsNotNone(config)
+            packaged_config = config.read().decode().lower()
+            self.assertNotIn("clickhouse", packaged_config)
+            self.assertNotIn("tiny" + "bird", packaged_config)
 
     def test_workflow_splits_release_and_protected_promotion_permissions(self) -> None:
         workflow = (ROOT / ".github/workflows/release.yml").read_text()
