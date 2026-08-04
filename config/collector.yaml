@@ -67,17 +67,13 @@ processors:
         value: "router"
         action: upsert
 
+  filter/hevy_metrics:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'resource.attributes["service.name"] != "hevy-mcp"'
+
 exporters:
-  clickhouse:
-    endpoint: tcp://192.168.86.156:9000?dial_timeout=10s&compress=lz4
-    database: otel
-    username: default
-    create_schema: true
-    ttl: 168h
-    retry_on_failure:
-      enabled: true
-    sending_queue:
-      enabled: true
   otlphttp/loki:
     endpoint: "http://192.168.86.127:3100/otlp"
     tls:
@@ -102,6 +98,19 @@ exporters:
     retry_on_failure:
       enabled: true
       max_elapsed_time: 1h
+  otlphttp/victoriametrics_hevy:
+    metrics_endpoint: ${OTEL_HEVY_VM_METRICS_ENDPOINT}
+    compression: gzip
+    encoding: proto
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 5000
 
 service:
   extensions: [health_check, bearertokenauth, file_storage/tempo, file_storage/honeycomb]
@@ -109,15 +118,15 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, filter/hevy_mcp_noise, transform/cloudflare_worker_resource, batch]
-      exporters: [clickhouse, otlp/tempo, otlphttp/honeycomb]
+      exporters: [otlp/tempo, otlphttp/honeycomb]
     logs:
       receivers: [syslog, otlp]
       processors: [memory_limiter, resource/router, batch]
-      exporters: [clickhouse, otlphttp/loki]
-    metrics:
+      exporters: [otlphttp/loki]
+    metrics/hevy_victoriametrics:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
-      exporters: [clickhouse]
+      processors: [memory_limiter, filter/hevy_metrics, batch]
+      exporters: [otlphttp/victoriametrics_hevy]
   telemetry:
     metrics:
       readers:

@@ -30,3 +30,9 @@ to the staged config. The environment file remains
 The updater restarts `otelcol-contrib.service`, probes `127.0.0.1:13133`, and
 restores a timestamped backup on failure. Configuration releases are retained;
 no data directory or exporter buffer is deleted.
+
+The release configuration routes traces to Tempo, logs to Loki, and only
+`service.name == "hevy-mcp"` metrics to the dedicated 90-day VictoriaMetrics
+OTLP endpoint supplied by `OTEL_HEVY_VM_METRICS_ENDPOINT`. The Collector
+updater validates those destination invariants before activation, so a later
+release cannot silently restore a retired storage route.

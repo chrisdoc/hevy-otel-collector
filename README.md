@@ -32,7 +32,15 @@ The release and updater scripts intentionally require Bash (they use strict
 mode and Bash argument validation); they are not POSIX `/bin/sh` scripts.
 
 CT 124 must retain these secret-bearing environment variables outside Git:
-`OTEL_INGEST_BEARER_TOKEN` and `OTEL_HONEYCOMB_TEAM`.
+`OTEL_INGEST_BEARER_TOKEN` and `OTEL_HONEYCOMB_TEAM`. It must also set
+`OTEL_HEVY_VM_METRICS_ENDPOINT` to the Hevy-only VictoriaMetrics OTLP metrics
+endpoint (the production value is
+`http://192.168.86.213:8429/opentelemetry/v1/metrics`).
+
+The Collector exports traces to Tempo, logs to Loki, and Hevy metrics to the
+dedicated 90-day VictoriaMetrics instance. Legacy exporters are not release
+destinations. The metrics pipeline filters on
+`resource.attributes["service.name"] == "hevy-mcp"` before export.
 
 The CI job additionally validates the config with the pinned Collector image
 and synthetic environment values. See [the architecture](docs/architecture.md)

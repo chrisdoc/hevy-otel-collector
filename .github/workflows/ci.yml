@@ -19,9 +19,11 @@ jobs:
         env:
           OTEL_INGEST_BEARER_TOKEN: synthetic-ingest-token
           OTEL_HONEYCOMB_TEAM: synthetic-honeycomb-team
+          OTEL_HEVY_VM_METRICS_ENDPOINT: http://victoriametrics.test/opentelemetry/v1/metrics
         run: |
           docker run --rm \
             -e OTEL_INGEST_BEARER_TOKEN -e OTEL_HONEYCOMB_TEAM \
+            -e OTEL_HEVY_VM_METRICS_ENDPOINT \
             -v "$PWD/config/collector.yaml:/etc/otelcol-contrib/config.yaml:ro" \
             otel/opentelemetry-collector-contrib:0.156.0 \
             validate --config=/etc/otelcol-contrib/config.yaml
