@@ -52,3 +52,13 @@ metrics-only storage guard removes the result-shape attributes from
 `mcp.tool.duration_ms` and `error_category`/`error_code` from
 `hevy.api.duration_ms`, bounding VictoriaMetrics label cardinality without
 changing traces, API-call counter labels, or session/startup metrics.
+
+All three export pipelines also apply `redaction/hevy_sensitive` with
+`allow_all_keys: true`. This deliberately avoids duplicating the application
+telemetry schema in the Collector while blocking credential-shaped attribute
+keys and values. `transform/hevy_sensitive` covers the standard
+`exception.message` and `exception.stacktrace` span-event fields, plus string
+log bodies, because those values are not span attributes. Its audit summary is
+silent. The Collector is the export-time sanitizer; the MCP process emits
+standard OpenTelemetry exception data and does not maintain a second redaction
+implementation.

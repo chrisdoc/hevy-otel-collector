@@ -53,6 +53,15 @@ labels from `hevy.api.duration_ms` before VictoriaMetrics. The corresponding
 trace details and API-counter error labels are retained, and session/startup
 metrics remain in the Hevy pipeline.
 
+The traces, logs, and metrics pipelines apply the Collector-owned
+`redaction/hevy_sensitive` boundary. It keeps the application telemetry schema
+open while masking credential-shaped keys and values; the companion
+`transform/hevy_sensitive` processor applies the same rules to standard OTel
+exception event fields and string log bodies. Redaction audit attributes are
+disabled, so the sanitizer does not create a second telemetry signal. The MCP
+process is therefore responsible for emitting OTel data, while this repository
+owns the export-time privacy boundary.
+
 The CI job additionally validates the config with the pinned Collector image
 and synthetic environment values. See [the architecture](docs/architecture.md)
 and [Tailscale prerequisites](docs/tailscale-prerequisites.md) before enabling

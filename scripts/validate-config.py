@@ -19,6 +19,12 @@ required = (
     "OTEL_HONEYCOMB_TEAM",
     "filter/hevy_mcp_noise",
     "transform/cloudflare_worker_resource",
+    "redaction/hevy_sensitive",
+    "transform/hevy_sensitive",
+    "allow_all_keys: true",
+    "blocked_key_patterns:",
+    "blocked_values:",
+    "summary: silent",
     "syslog:",
     "otlphttp/loki:",
     "otlp/tempo:",
@@ -48,7 +54,9 @@ if pipeline_start == -1 or pipeline_end == -1:
 body = text[pipeline_start:pipeline_end]
 for earlier, later in (
     ("filter/hevy_mcp_noise", "transform/cloudflare_worker_resource"),
-    ("transform/cloudflare_worker_resource", "batch"),
+    ("transform/cloudflare_worker_resource", "redaction/hevy_sensitive"),
+    ("redaction/hevy_sensitive", "transform/hevy_sensitive"),
+    ("transform/hevy_sensitive", "batch"),
 ):
     if body.index(earlier) >= body.index(later):
         raise SystemExit(f"traces processor order must be {earlier} before {later}")

@@ -38,6 +38,12 @@ class RepositoryTests(unittest.TestCase):
             "otlphttp/victoriametrics_hevy",
             "filter/hevy_metrics",
             "transform/hevy_metrics_cardinality",
+            "redaction/hevy_sensitive",
+            "transform/hevy_sensitive",
+            "allow_all_keys: true",
+            "blocked_key_patterns:",
+            "blocked_values:",
+            "summary: silent",
             "metrics/hevy_victoriametrics:",
             "resource/router:",
             "prometheus:",
@@ -56,6 +62,13 @@ class RepositoryTests(unittest.TestCase):
             'delete_key(attributes, "error_code") where metric.name == "hevy.api.duration_ms"',
         ):
             self.assertIn(required, config)
+
+        traces = config.split("    traces:\n", 1)[1].split("    logs:\n", 1)[0]
+        self.assertLess(
+            traces.index("redaction/hevy_sensitive"),
+            traces.index("transform/hevy_sensitive"),
+        )
+        self.assertLess(traces.index("transform/hevy_sensitive"), traces.index("batch"))
 
     def test_retired_exporters_have_no_pipeline_references(self) -> None:
         config = (ROOT / "config/collector.yaml").read_text().lower()

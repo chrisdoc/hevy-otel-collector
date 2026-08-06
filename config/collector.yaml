@@ -54,6 +54,31 @@ processors:
     trace_statements:
       - 'set(resource.attributes["service.version"], resource.attributes["faas.version"]) where resource.attributes["cloud.provider"] == "cloudflare" and resource.attributes["service.name"] == "hevy-mcp" and (resource.attributes["service.version"] == nil or resource.attributes["service.version"] == "") and resource.attributes["faas.version"] != nil and resource.attributes["faas.version"] != ""'
       - 'set(resource.attributes["service.name"], "hevy-worker") where resource.attributes["cloud.provider"] == "cloudflare" and resource.attributes["service.name"] == "hevy-mcp"'
+  redaction/hevy_sensitive:
+    # Keep the application telemetry contract open. Redaction is the
+    # collector boundary: it blocks credentials and token-shaped values
+    # without forcing the MCP process to maintain a second privacy schema.
+    allow_all_keys: true
+    redact_all_types: true
+    blocked_key_patterns:
+      - "(?i).*(authorization|api[-_.]?key|access[-_.]?token|refresh[-_.]?token|id[-_.]?token|password|secret).*"
+    blocked_values:
+      - '(?i)Bearer\s+[A-Za-z0-9._~+/-]+'
+      - '(?i)Basic\s+[A-Za-z0-9+/=]+'
+      - '(?i)(authorization|api[-_.]?key|access[-_.]?token|refresh[-_.]?token|id[-_.]?token|password|secret)\s*[:=]\s*[^,\s]+'
+    summary: silent
+  transform/hevy_sensitive:
+    # Exception details are span-event attributes, so apply the same
+    # credential redaction to the standard OTel exception event fields.
+    error_mode: ignore
+    trace_statements:
+      - 'replace_pattern(spanevent.attributes["exception.message"], "(?i)Bearer\\s+[^\\s]+", "Bearer [REDACTED]") where spanevent.attributes["exception.message"] != nil'
+      - 'replace_pattern(spanevent.attributes["exception.message"], "(?i)(authorization|api[-_.]?key|access[-_.]?token|refresh[-_.]?token|id[-_.]?token|password|secret)\\s*[:=]\\s*[^,\\s]+", "$1=[REDACTED]") where spanevent.attributes["exception.message"] != nil'
+      - 'replace_pattern(spanevent.attributes["exception.stacktrace"], "(?i)Bearer\\s+[^\\s]+", "Bearer [REDACTED]") where spanevent.attributes["exception.stacktrace"] != nil'
+      - 'replace_pattern(spanevent.attributes["exception.stacktrace"], "(?i)(authorization|api[-_.]?key|access[-_.]?token|refresh[-_.]?token|id[-_.]?token|password|secret)\\s*[:=]\\s*[^,\\s]+", "$1=[REDACTED]") where spanevent.attributes["exception.stacktrace"] != nil'
+    log_statements:
+      - 'replace_pattern(log.body, "(?i)Bearer\\s+[^\\s]+", "Bearer [REDACTED]") where IsString(log.body)'
+      - 'replace_pattern(log.body, "(?i)(authorization|api[-_.]?key|access[-_.]?token|refresh[-_.]?token|id[-_.]?token|password|secret)\\s*[:=]\\s*[^,\\s]+", "$1=[REDACTED]") where IsString(log.body)'
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -129,15 +154,15 @@ service:
   pipelines:
     traces:
       receivers: [otlp]
-      processors: [memory_limiter, filter/hevy_mcp_noise, transform/cloudflare_worker_resource, batch]
+      processors: [memory_limiter, filter/hevy_mcp_noise, transform/cloudflare_worker_resource, redaction/hevy_sensitive, transform/hevy_sensitive, batch]
       exporters: [otlp/tempo, otlphttp/honeycomb]
     logs:
       receivers: [syslog, otlp]
-      processors: [memory_limiter, resource/router, batch]
+      processors: [memory_limiter, redaction/hevy_sensitive, transform/hevy_sensitive, resource/router, batch]
       exporters: [otlphttp/loki]
     metrics/hevy_victoriametrics:
       receivers: [otlp]
-      processors: [memory_limiter, filter/hevy_metrics, transform/hevy_metrics_cardinality, batch]
+      processors: [memory_limiter, filter/hevy_metrics, redaction/hevy_sensitive, transform/hevy_metrics_cardinality, batch]
       exporters: [otlphttp/victoriametrics_hevy]
   telemetry:
     metrics:
