@@ -31,21 +31,35 @@ class RepositoryTests(unittest.TestCase):
             'token: "${OTEL_INGEST_BEARER_TOKEN}"',
             "file_storage/tempo:",
             "file_storage/honeycomb:",
+            "file_storage/victoriametrics_usage:",
             "authenticator: bearertokenauth",
             "syslog:",
             "otlphttp/loki:",
             "otlp/tempo:",
             "otlphttp/victoriametrics_hevy",
+            "otlphttp/victoriametrics_hevy_usage",
             "filter/hevy_metrics",
             "transform/hevy_metrics_cardinality",
+            "transform/hevy_usage_resource_cardinality",
+            "routing/hevy_usage:",
+            "span_metrics/user_activity:",
+            "span_metrics/tool_usage:",
+            "span_metrics/worker_requests:",
             "metrics/hevy_victoriametrics:",
+            "metrics/hevy_usage:",
+            "traces/hevy_user_activity:",
+            "traces/hevy_tool_usage:",
+            "traces/hevy_worker_requests:",
             "resource/router:",
             "prometheus:",
             'set(resource.attributes["service.version"]',
             'set(resource.attributes["service.name"], "hevy-worker")',
-            "exporters: [otlp/tempo, otlphttp/honeycomb]",
+            "exporters: [otlp/tempo, otlphttp/honeycomb, routing/hevy_usage]",
             "exporters: [otlphttp/loki]",
             "exporters: [otlphttp/victoriametrics_hevy]",
+            "exporters: [otlphttp/victoriametrics_hevy_usage]",
+            'metrics_endpoint: ${OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT}',
+            "receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
             'context: datapoint',
             'delete_key(attributes, "mcp.tool.result.has_structured_content") where metric.name == "mcp.tool.duration_ms"',
             'delete_key(attributes, "mcp.tool.result.content_count_bucket") where metric.name == "mcp.tool.duration_ms"',
@@ -125,7 +139,10 @@ class RepositoryTests(unittest.TestCase):
             updater,
         )
         self.assertIn("otlphttp/victoriametrics_hevy", updater)
+        self.assertIn("otlphttp/victoriametrics_hevy_usage", updater)
         self.assertIn("OTEL_HEVY_VM_METRICS_ENDPOINT", updater)
+        self.assertIn("transform/hevy_usage_resource_cardinality", updater)
+        self.assertIn("Hevy usage routing and span-metrics pipeline roles are missing", updater)
 
     def test_collector_updater_accepts_legacy_bundles_for_rollback(self) -> None:
         updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()

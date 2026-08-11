@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0
+
+- Persist the Hevy usage telemetry topology in the release bundle: durable
+  routing and count-only spanmetrics profiles for user activity, tool usage,
+  and Worker requests now feed the dedicated usage VictoriaMetrics instance.
+- Keep usage dimensions bounded to privacy-safe taxonomy, locality, country,
+  colo, and Worker region attributes, with an independent file-backed retry
+  queue and release-time structural validation.
+
 ## 1.3.0
 
 - Package the Collector updater and its release-contract metadata with every

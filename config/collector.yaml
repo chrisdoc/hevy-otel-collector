@@ -12,6 +12,9 @@ extensions:
   file_storage/honeycomb:
     directory: /var/lib/otelcol-contrib/honeycomb_buffer
     create_directory: true
+  file_storage/victoriametrics_usage:
+    directory: /var/lib/otelcol-contrib/victoriametrics_usage_buffer
+    create_directory: true
 
 receivers:
   otlp:
@@ -84,6 +87,113 @@ processors:
           - 'delete_key(attributes, "mcp.tool.result.set_count_bucket") where metric.name == "mcp.tool.duration_ms"'
           - 'delete_key(attributes, "error_category") where metric.name == "hevy.api.duration_ms"'
           - 'delete_key(attributes, "error_code") where metric.name == "hevy.api.duration_ms"'
+  transform/hevy_usage_resource_cardinality:
+    error_mode: ignore
+    metric_statements:
+      - context: resource
+        statements:
+          - 'delete_key(resource.attributes, "cloud.platform")'
+          - 'delete_key(resource.attributes, "cloud.provider")'
+          - 'delete_key(resource.attributes, "cloudflare.script_name")'
+          - 'delete_key(resource.attributes, "cloudflare.script_version.id")'
+          - 'delete_key(resource.attributes, "faas.name")'
+          - 'delete_key(resource.attributes, "faas.version")'
+          - 'delete_key(resource.attributes, "service.instance.id")'
+          - 'delete_key(resource.attributes, "service.version")'
+          - 'delete_key(resource.attributes, "telemetry.sdk.language")'
+          - 'delete_key(resource.attributes, "telemetry.sdk.name")'
+connectors:
+  routing/hevy_usage:
+    error_mode: ignore
+    table:
+      - condition: >-
+          resource.attributes["cloud.provider"] == "cloudflare"
+          and span.attributes["user.hash"] != nil
+          and (
+            span.attributes["mcp.span.category"] == "tool"
+            or span.attributes["mcp.span.category"] == "discovery"
+            or span.attributes["mcp.span.category"] == "prompt"
+            or span.attributes["mcp.span.category"] == "resource"
+          )
+        action: copy
+        pipelines: [traces/hevy_user_activity]
+      - condition: >-
+          resource.attributes["cloud.provider"] == "cloudflare"
+          and span.attributes["mcp.operation.kind"] == "tool"
+          and (
+            span.attributes["mcp.span.category"] == "tool"
+            or span.attributes["mcp.span.category"] == "discovery"
+          )
+        action: copy
+        pipelines: [traces/hevy_tool_usage]
+      - condition: >-
+          resource.attributes["cloud.provider"] == "cloudflare"
+          and span.kind == SPAN_KIND_SERVER
+        action: copy
+        pipelines: [traces/hevy_worker_requests]
+
+  span_metrics/user_activity:
+    namespace: hevy_user_activity
+    histogram:
+      disable: true
+    exclude_dimensions: [span.name, span.kind, status.code, collector.instance.id]
+    dimensions:
+      - name: user.hash
+      - name: geo.locality.name
+      - name: geo.locality.region
+      - name: geo.country.code
+      - name: cloudflare.colo
+      - name: cloud.provider
+        default: local
+    aggregation_temporality: AGGREGATION_TEMPORALITY_CUMULATIVE
+    metrics_flush_interval: 30s
+    metrics_expiration: 2h
+    series_expiration: 2h
+    resource_metrics_key_attributes: [service.name, telemetry.sdk.language, telemetry.sdk.name]
+    aggregation_cardinality_limit: 100000
+
+  span_metrics/tool_usage:
+    namespace: hevy_tool_usage
+    histogram:
+      disable: true
+    exclude_dimensions: [span.name, span.kind, status.code, collector.instance.id]
+    dimensions:
+      - name: mcp.tool.name
+      - name: hevy.feature
+      - name: mcp.tool.kind
+      - name: mcp.tool.operation
+      - name: geo.locality.name
+      - name: geo.locality.region
+      - name: geo.country.code
+      - name: cloudflare.colo
+      - name: cloud.provider
+        default: local
+    aggregation_temporality: AGGREGATION_TEMPORALITY_CUMULATIVE
+    metrics_flush_interval: 30s
+    metrics_expiration: 2h
+    series_expiration: 2h
+    resource_metrics_key_attributes: [service.name, telemetry.sdk.language, telemetry.sdk.name]
+    aggregation_cardinality_limit: 50000
+
+  span_metrics/worker_requests:
+    namespace: hevy_worker_requests
+    histogram:
+      disable: true
+    exclude_dimensions: [span.name, collector.instance.id]
+    dimensions:
+      - name: cloudflare.colo
+      - name: faas.invoked_region
+      - name: geo.locality.name
+      - name: geo.locality.region
+      - name: geo.country.code
+      - name: cloud.provider
+        default: local
+    aggregation_temporality: AGGREGATION_TEMPORALITY_CUMULATIVE
+    metrics_flush_interval: 30s
+    metrics_expiration: 2h
+    series_expiration: 2h
+    resource_metrics_key_attributes: [service.name, telemetry.sdk.language, telemetry.sdk.name]
+    aggregation_cardinality_limit: 10000
 
 exporters:
   otlphttp/loki:
@@ -123,14 +233,41 @@ exporters:
       enabled: true
       num_consumers: 2
       queue_size: 5000
+  otlphttp/victoriametrics_hevy_usage:
+    metrics_endpoint: ${OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT}
+    compression: gzip
+    encoding: proto
+    retry_on_failure:
+      enabled: true
+      initial_interval: 5s
+      max_interval: 30s
+      max_elapsed_time: 300s
+    sending_queue:
+      enabled: true
+      num_consumers: 2
+      queue_size: 5000
+      storage: file_storage/victoriametrics_usage
 
 service:
-  extensions: [health_check, bearertokenauth, file_storage/tempo, file_storage/honeycomb]
+  extensions:
+    [health_check, bearertokenauth, file_storage/tempo, file_storage/honeycomb, file_storage/victoriametrics_usage]
   pipelines:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, filter/hevy_mcp_noise, transform/cloudflare_worker_resource, batch]
-      exporters: [otlp/tempo, otlphttp/honeycomb]
+      exporters: [otlp/tempo, otlphttp/honeycomb, routing/hevy_usage]
+    traces/hevy_user_activity:
+      receivers: [routing/hevy_usage]
+      processors: [memory_limiter, batch]
+      exporters: [span_metrics/user_activity]
+    traces/hevy_tool_usage:
+      receivers: [routing/hevy_usage]
+      processors: [memory_limiter, batch]
+      exporters: [span_metrics/tool_usage]
+    traces/hevy_worker_requests:
+      receivers: [routing/hevy_usage]
+      processors: [memory_limiter, batch]
+      exporters: [span_metrics/worker_requests]
     logs:
       receivers: [syslog, otlp]
       processors: [memory_limiter, resource/router, batch]
@@ -139,6 +276,10 @@ service:
       receivers: [otlp]
       processors: [memory_limiter, filter/hevy_metrics, transform/hevy_metrics_cardinality, batch]
       exporters: [otlphttp/victoriametrics_hevy]
+    metrics/hevy_usage:
+      receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]
+      processors: [memory_limiter, transform/hevy_usage_resource_cardinality, batch]
+      exporters: [otlphttp/victoriametrics_hevy_usage]
   telemetry:
     metrics:
       readers:
