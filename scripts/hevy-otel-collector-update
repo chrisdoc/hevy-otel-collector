@@ -318,6 +318,8 @@ if not re.search(r"^    endpoint:\s*\"?https?://[^\"\s]+/otlp\"?\s*$", "\n".join
     raise SystemExit("Loki exporter endpoint is missing")
 if not re.search(r"^    metrics_endpoint:\s*\$\{OTEL_HEVY_VM_METRICS_ENDPOINT\}\s*$", "\n".join(exporter_blocks["otlphttp/victoriametrics_hevy"]), re.MULTILINE):
     raise SystemExit("Hevy VictoriaMetrics exporter must use its environment endpoint")
+if enforce_usage and not re.search(r"^    metrics_endpoint:\s*\$\{OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT\}\s*$", "\n".join(exporter_blocks["otlphttp/victoriametrics_hevy_usage"]), re.MULTILINE):
+    raise SystemExit("Hevy usage VictoriaMetrics exporter must use its environment endpoint")
 
 service_index, service_body = find_section("service")
 if service_index is None:
@@ -376,7 +378,8 @@ if enforce_usage:
         "traces/hevy_tool_usage:",
         "traces/hevy_worker_requests:",
         "metrics/hevy_usage:",
-        "exporters: [otlp/tempo, otlphttp/honeycomb, routing/hevy_usage]",
+        "traces/hevy_usage_source:\n      receivers: [otlp]\n      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]\n      exporters: [routing/hevy_usage]",
+        "exporters: [otlp/tempo, otlphttp/honeycomb]",
         "receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
     )
     if any(route not in text for route in required_usage_routes):

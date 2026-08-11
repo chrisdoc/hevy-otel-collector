@@ -255,7 +255,11 @@ service:
     traces:
       receivers: [otlp]
       processors: [memory_limiter, filter/hevy_mcp_noise, transform/cloudflare_worker_resource, batch]
-      exporters: [otlp/tempo, otlphttp/honeycomb, routing/hevy_usage]
+      exporters: [otlp/tempo, otlphttp/honeycomb]
+    traces/hevy_usage_source:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]
+      exporters: [routing/hevy_usage]
     traces/hevy_user_activity:
       receivers: [routing/hevy_usage]
       processors: [memory_limiter, batch]

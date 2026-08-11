@@ -47,6 +47,7 @@ class RepositoryTests(unittest.TestCase):
             "span_metrics/worker_requests:",
             "metrics/hevy_victoriametrics:",
             "metrics/hevy_usage:",
+            "traces/hevy_usage_source:",
             "traces/hevy_user_activity:",
             "traces/hevy_tool_usage:",
             "traces/hevy_worker_requests:",
@@ -54,7 +55,9 @@ class RepositoryTests(unittest.TestCase):
             "prometheus:",
             'set(resource.attributes["service.version"]',
             'set(resource.attributes["service.name"], "hevy-worker")',
-            "exporters: [otlp/tempo, otlphttp/honeycomb, routing/hevy_usage]",
+            "exporters: [otlp/tempo, otlphttp/honeycomb]",
+            "processors: [memory_limiter, transform/cloudflare_worker_resource, batch]",
+            "exporters: [routing/hevy_usage]",
             "exporters: [otlphttp/loki]",
             "exporters: [otlphttp/victoriametrics_hevy]",
             "exporters: [otlphttp/victoriametrics_hevy_usage]",
@@ -141,6 +144,7 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("otlphttp/victoriametrics_hevy", updater)
         self.assertIn("otlphttp/victoriametrics_hevy_usage", updater)
         self.assertIn("OTEL_HEVY_VM_METRICS_ENDPOINT", updater)
+        self.assertIn("OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT", updater)
         self.assertIn("transform/hevy_usage_resource_cardinality", updater)
         self.assertIn("Hevy usage routing and span-metrics pipeline roles are missing", updater)
 

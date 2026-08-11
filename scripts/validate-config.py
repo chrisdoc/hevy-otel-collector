@@ -38,6 +38,7 @@ required = (
     "logs:\n      receivers: [syslog, otlp]",
     "metrics/hevy_victoriametrics:\n      receivers: [otlp]",
     "metrics/hevy_usage:\n      receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
+    "traces/hevy_usage_source:\n      receivers: [otlp]",
     "traces/hevy_user_activity:\n      receivers: [routing/hevy_usage]",
     "traces/hevy_tool_usage:\n      receivers: [routing/hevy_usage]",
     "traces/hevy_worker_requests:\n      receivers: [routing/hevy_usage]",
@@ -64,8 +65,16 @@ for earlier, later in (
     if body.index(earlier) >= body.index(later):
         raise SystemExit(f"traces processor order must be {earlier} before {later}")
 
-if "exporters: [otlp/tempo, otlphttp/honeycomb, routing/hevy_usage]" not in body:
+if "exporters: [otlp/tempo, otlphttp/honeycomb]" not in body:
     raise SystemExit("traces exporters do not match the supported destinations")
+source_route = (
+    "traces/hevy_usage_source:\n"
+    "      receivers: [otlp]\n"
+    "      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]\n"
+    "      exporters: [routing/hevy_usage]"
+)
+if source_route not in text:
+    raise SystemExit("Hevy usage routing must use an unfiltered OTLP branch")
 if "metrics/hevy_victoriametrics:" not in text:
     raise SystemExit("Hevy VictoriaMetrics metrics pipeline is missing")
 if "exporters: [otlphttp/victoriametrics_hevy]" not in text:
