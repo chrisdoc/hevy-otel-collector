@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.5.0
+
+- Add a separate Node.js stdio usage source and routing connector for
+  count-only tool/discovery rollups and privacy-safe user activity when
+  `user.hash` is present.
+- Keep Node telemetry local/default, transport-bounded, and out of the
+  Worker-only request/location profile without fabricating locality.
+
 ## 1.4.0
 
 - Persist the Hevy usage telemetry topology in the release bundle: durable

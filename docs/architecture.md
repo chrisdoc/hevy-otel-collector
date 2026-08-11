@@ -44,15 +44,21 @@ The release configuration routes traces to Tempo, logs to Loki, and only
 `service.name == "hevy-mcp"` application metrics to the dedicated 90-day
 VictoriaMetrics OTLP endpoint supplied by `OTEL_HEVY_VM_METRICS_ENDPOINT`.
 Cloudflare Worker spans are copied into three independent, count-only
-spanmetrics profiles for user activity, tool usage, and Worker requests. Those
-profiles retain only bounded taxonomy, locality, country, colo, and Worker
-region dimensions; user hashes are present only on the user-activity profile.
-The resulting usage metrics are sent through a durable file-backed queue to the
+spanmetrics profiles for user activity, tool usage, and Worker requests. Node
+`hevy-mcp` stdio spans enter a separate, untransformed source branch and a
+separate routing connector; tool and discovery spans join the shared tool-usage
+profile, while spans with `user.hash` join user activity. Node series use the
+local/default `cloud.provider` dimension and bounded `mcp.transport=stdio`
+value. They never enter the Worker request/location profile, and the Node
+branch does not synthesize locality attributes. The profiles retain only
+bounded taxonomy, locality, country, colo, Worker region, and transport
+dimensions; user hashes are present only on the user-activity profile. The
+resulting usage metrics are sent through a durable file-backed queue to the
 separate VictoriaMetrics endpoint supplied by
 `OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT`. The Collector updater validates both
-storage destinations and the usage routing roles before activation, so a later
-release cannot silently restore a retired storage route or drop the usage
-rollups.
+storage destinations and both Worker and Node usage routing roles before
+activation, so a later release cannot silently restore a retired storage route
+or drop the usage rollups.
 
 After the service-name filter, the Hevy metrics pipeline applies
 `transform/hevy_metrics_cardinality` before batching and export. This

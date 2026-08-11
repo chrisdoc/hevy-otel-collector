@@ -30,6 +30,7 @@ required = (
     "transform/hevy_metrics_cardinality",
     "transform/hevy_usage_resource_cardinality",
     "routing/hevy_usage:",
+    "routing/hevy_usage_node:",
     "span_metrics/user_activity:",
     "span_metrics/tool_usage:",
     "span_metrics/worker_requests:",
@@ -39,8 +40,9 @@ required = (
     "metrics/hevy_victoriametrics:\n      receivers: [otlp]",
     "metrics/hevy_usage:\n      receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
     "traces/hevy_usage_source:\n      receivers: [otlp]",
-    "traces/hevy_user_activity:\n      receivers: [routing/hevy_usage]",
-    "traces/hevy_tool_usage:\n      receivers: [routing/hevy_usage]",
+    "traces/hevy_usage_node_source:\n      receivers: [otlp]",
+    "traces/hevy_user_activity:\n      receivers: [routing/hevy_usage, routing/hevy_usage_node]",
+    "traces/hevy_tool_usage:\n      receivers: [routing/hevy_usage, routing/hevy_usage_node]",
     "traces/hevy_worker_requests:\n      receivers: [routing/hevy_usage]",
     "prometheus:",
 )
@@ -74,7 +76,33 @@ source_route = (
     "      exporters: [routing/hevy_usage]"
 )
 if source_route not in text:
-    raise SystemExit("Hevy usage routing must use an unfiltered OTLP branch")
+    raise SystemExit("Worker usage routing must retain its Cloudflare resource branch")
+node_source_route = (
+    "traces/hevy_usage_node_source:\n"
+    "      receivers: [otlp]\n"
+    "      processors: [memory_limiter, batch]\n"
+    "      exporters: [routing/hevy_usage_node]"
+)
+if node_source_route not in text:
+    raise SystemExit("Node usage routing must use a separate untransformed OTLP branch")
+worker_route_start = text.find("  routing/hevy_usage:\n")
+node_route_start = text.find("  routing/hevy_usage_node:\n", worker_route_start)
+if worker_route_start == -1 or node_route_start == -1:
+    raise SystemExit("Worker and Node usage routing connectors are required")
+if "mcp.transport" in text[worker_route_start:node_route_start]:
+    raise SystemExit("Worker usage routing must not match Node stdio transport")
+node_route_end = text.find("  span_metrics/user_activity:\n", node_route_start)
+node_route = text[node_route_start:node_route_end]
+for required_node_condition in (
+    'resource.attributes["service.name"] == "hevy-mcp"',
+    'span.attributes["mcp.transport"] == "stdio"',
+    'span.attributes["user.hash"] != nil',
+    'span.attributes["mcp.operation.kind"] == "tool"',
+):
+    if required_node_condition not in node_route:
+        raise SystemExit(f"Node usage routing condition is missing: {required_node_condition}")
+if "SPAN_KIND_SERVER" in node_route:
+    raise SystemExit("Node usage routing must not feed the Worker request profile")
 if "metrics/hevy_victoriametrics:" not in text:
     raise SystemExit("Hevy VictoriaMetrics metrics pipeline is missing")
 if "exporters: [otlphttp/victoriametrics_hevy]" not in text:

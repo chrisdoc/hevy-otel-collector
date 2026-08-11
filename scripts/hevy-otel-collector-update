@@ -379,11 +379,29 @@ if enforce_usage:
         "traces/hevy_worker_requests:",
         "metrics/hevy_usage:",
         "traces/hevy_usage_source:\n      receivers: [otlp]\n      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]\n      exporters: [routing/hevy_usage]",
+        "traces/hevy_usage_node_source:\n      receivers: [otlp]\n      processors: [memory_limiter, batch]\n      exporters: [routing/hevy_usage_node]",
+        "receivers: [routing/hevy_usage, routing/hevy_usage_node]",
+        "routing/hevy_usage_node:",
         "exporters: [otlp/tempo, otlphttp/honeycomb]",
         "receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
     )
     if any(route not in text for route in required_usage_routes):
         raise SystemExit("Hevy usage routing and span-metrics pipeline roles are missing")
+    node_route_start = text.find("  routing/hevy_usage_node:\n")
+    node_route_end = text.find("  span_metrics/user_activity:\n", node_route_start)
+    if node_route_start == -1 or node_route_end == -1:
+        raise SystemExit("Node usage routing connector is missing")
+    node_route = text[node_route_start:node_route_end]
+    required_node_conditions = (
+        'resource.attributes["service.name"] == "hevy-mcp"',
+        'span.attributes["mcp.transport"] == "stdio"',
+        'span.attributes["user.hash"] != nil',
+        'span.attributes["mcp.operation.kind"] == "tool"',
+    )
+    if any(condition not in node_route for condition in required_node_conditions):
+        raise SystemExit("Node usage routing conditions are missing")
+    if "SPAN_KIND_SERVER" in node_route:
+        raise SystemExit("Node usage routing must not feed the Worker request profile")
 PY
 
 if [[ -e $release_dir && ! -d $release_dir ]]; then

@@ -132,6 +132,32 @@ connectors:
         action: copy
         pipelines: [traces/hevy_worker_requests]
 
+  routing/hevy_usage_node:
+    error_mode: ignore
+    table:
+      - condition: >-
+          resource.attributes["service.name"] == "hevy-mcp"
+          and span.attributes["mcp.transport"] == "stdio"
+          and span.attributes["user.hash"] != nil
+          and (
+            span.attributes["mcp.span.category"] == "tool"
+            or span.attributes["mcp.span.category"] == "discovery"
+            or span.attributes["mcp.span.category"] == "prompt"
+            or span.attributes["mcp.span.category"] == "resource"
+          )
+        action: copy
+        pipelines: [traces/hevy_user_activity]
+      - condition: >-
+          resource.attributes["service.name"] == "hevy-mcp"
+          and span.attributes["mcp.transport"] == "stdio"
+          and span.attributes["mcp.operation.kind"] == "tool"
+          and (
+            span.attributes["mcp.span.category"] == "tool"
+            or span.attributes["mcp.span.category"] == "discovery"
+          )
+        action: copy
+        pipelines: [traces/hevy_tool_usage]
+
   span_metrics/user_activity:
     namespace: hevy_user_activity
     histogram:
@@ -139,6 +165,8 @@ connectors:
     exclude_dimensions: [span.name, span.kind, status.code, collector.instance.id]
     dimensions:
       - name: user.hash
+      - name: mcp.transport
+        default: unknown
       - name: geo.locality.name
       - name: geo.locality.region
       - name: geo.country.code
@@ -162,6 +190,8 @@ connectors:
       - name: hevy.feature
       - name: mcp.tool.kind
       - name: mcp.tool.operation
+      - name: mcp.transport
+        default: unknown
       - name: geo.locality.name
       - name: geo.locality.region
       - name: geo.country.code
@@ -260,12 +290,16 @@ service:
       receivers: [otlp]
       processors: [memory_limiter, transform/cloudflare_worker_resource, batch]
       exporters: [routing/hevy_usage]
+    traces/hevy_usage_node_source:
+      receivers: [otlp]
+      processors: [memory_limiter, batch]
+      exporters: [routing/hevy_usage_node]
     traces/hevy_user_activity:
-      receivers: [routing/hevy_usage]
+      receivers: [routing/hevy_usage, routing/hevy_usage_node]
       processors: [memory_limiter, batch]
       exporters: [span_metrics/user_activity]
     traces/hevy_tool_usage:
-      receivers: [routing/hevy_usage]
+      receivers: [routing/hevy_usage, routing/hevy_usage_node]
       processors: [memory_limiter, batch]
       exporters: [span_metrics/tool_usage]
     traces/hevy_worker_requests:
