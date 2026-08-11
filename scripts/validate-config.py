@@ -16,6 +16,7 @@ required = (
     "file_storage/honeycomb:",
     "OTEL_INGEST_BEARER_TOKEN",
     "OTEL_HEVY_VM_METRICS_ENDPOINT",
+    "OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT",
     "OTEL_HONEYCOMB_TEAM",
     "filter/hevy_mcp_noise",
     "transform/cloudflare_worker_resource",
@@ -24,12 +25,23 @@ required = (
     "otlp/tempo:",
     "otlphttp/honeycomb",
     "otlphttp/victoriametrics_hevy",
+    "otlphttp/victoriametrics_hevy_usage",
     "filter/hevy_metrics",
     "transform/hevy_metrics_cardinality",
+    "transform/hevy_usage_resource_cardinality",
+    "routing/hevy_usage:",
+    "span_metrics/user_activity:",
+    "span_metrics/tool_usage:",
+    "span_metrics/worker_requests:",
     "resource/router:",
     "traces:\n      receivers: [otlp]",
     "logs:\n      receivers: [syslog, otlp]",
     "metrics/hevy_victoriametrics:\n      receivers: [otlp]",
+    "metrics/hevy_usage:\n      receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
+    "traces/hevy_usage_source:\n      receivers: [otlp]",
+    "traces/hevy_user_activity:\n      receivers: [routing/hevy_usage]",
+    "traces/hevy_tool_usage:\n      receivers: [routing/hevy_usage]",
+    "traces/hevy_worker_requests:\n      receivers: [routing/hevy_usage]",
     "prometheus:",
 )
 missing = [item for item in required if item not in text]
@@ -55,10 +67,20 @@ for earlier, later in (
 
 if "exporters: [otlp/tempo, otlphttp/honeycomb]" not in body:
     raise SystemExit("traces exporters do not match the supported destinations")
+source_route = (
+    "traces/hevy_usage_source:\n"
+    "      receivers: [otlp]\n"
+    "      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]\n"
+    "      exporters: [routing/hevy_usage]"
+)
+if source_route not in text:
+    raise SystemExit("Hevy usage routing must use an unfiltered OTLP branch")
 if "metrics/hevy_victoriametrics:" not in text:
     raise SystemExit("Hevy VictoriaMetrics metrics pipeline is missing")
 if "exporters: [otlphttp/victoriametrics_hevy]" not in text:
     raise SystemExit("Hevy metrics must use the VictoriaMetrics exporter")
+if "exporters: [otlphttp/victoriametrics_hevy_usage]" not in text:
+    raise SystemExit("Hevy usage metrics must use the usage VictoriaMetrics exporter")
 
 metrics_pipeline_start = text.find("    metrics/hevy_victoriametrics:\n", service_start)
 metrics_pipeline_end = text.find("  telemetry:\n", metrics_pipeline_start)

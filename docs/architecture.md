@@ -41,14 +41,25 @@ valid rollback targets when they still satisfy the active destination contract;
 bundles that reference a retired exporter continue to fail closed.
 
 The release configuration routes traces to Tempo, logs to Loki, and only
-`service.name == "hevy-mcp"` metrics to the dedicated 90-day VictoriaMetrics
-OTLP endpoint supplied by `OTEL_HEVY_VM_METRICS_ENDPOINT`. The Collector
-updater validates those destination invariants before activation, so a later
-release cannot silently restore a retired storage route.
+`service.name == "hevy-mcp"` application metrics to the dedicated 90-day
+VictoriaMetrics OTLP endpoint supplied by `OTEL_HEVY_VM_METRICS_ENDPOINT`.
+Cloudflare Worker spans are copied into three independent, count-only
+spanmetrics profiles for user activity, tool usage, and Worker requests. Those
+profiles retain only bounded taxonomy, locality, country, colo, and Worker
+region dimensions; user hashes are present only on the user-activity profile.
+The resulting usage metrics are sent through a durable file-backed queue to the
+separate VictoriaMetrics endpoint supplied by
+`OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT`. The Collector updater validates both
+storage destinations and the usage routing roles before activation, so a later
+release cannot silently restore a retired storage route or drop the usage
+rollups.
 
 After the service-name filter, the Hevy metrics pipeline applies
 `transform/hevy_metrics_cardinality` before batching and export. This
 metrics-only storage guard removes the result-shape attributes from
 `mcp.tool.duration_ms` and `error_category`/`error_code` from
 `hevy.api.duration_ms`, bounding VictoriaMetrics label cardinality without
-changing traces, API-call counter labels, or session/startup metrics.
+changing traces, API-call counter labels, or session/startup metrics. The usage
+pipeline separately removes non-analysis resource attributes before export;
+its spanmetrics profiles disable histograms and enforce explicit aggregation
+cardinality limits.

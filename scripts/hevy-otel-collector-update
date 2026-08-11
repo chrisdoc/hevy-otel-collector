@@ -260,7 +260,8 @@ fi
 # manifest's stable contract identifies the policy family; this parser checks
 # structure and destination roles rather than brittle processor line text. A
 # legacy bundle is still a valid rollback target, so it is checked against the
-# stable destination contract without requiring the newer cardinality guard.
+# stable destination contract without requiring the newer cardinality and
+# usage-routing guards.
 bundle_kind=legacy
 [[ -f $bundled_updater ]] && bundle_kind=current
 python3 - "$candidate_config" "$bundle_kind" <<'PY'
@@ -270,6 +271,7 @@ import sys
 
 text = pathlib.Path(sys.argv[1]).read_text()
 enforce_cardinality = sys.argv[2] == "current"
+enforce_usage = enforce_cardinality
 if re.search(r"clickhouse|tiny" + "bird", text, re.IGNORECASE):
     raise SystemExit("refusing collector bundle that references a retired exporter")
 lines = text.splitlines()
@@ -304,7 +306,10 @@ for line in exporters_body:
         exporter_blocks[current_name] = []
     elif current_name is not None:
         exporter_blocks[current_name].append(line)
-for required in ("otlp/tempo", "otlphttp/loki", "otlphttp/victoriametrics_hevy"):
+required_exporters = ["otlp/tempo", "otlphttp/loki", "otlphttp/victoriametrics_hevy"]
+if enforce_usage:
+    required_exporters.append("otlphttp/victoriametrics_hevy_usage")
+for required in required_exporters:
     if required not in exporter_blocks:
         raise SystemExit(f"required exporter is missing: {required}")
 if not re.search(r"^    endpoint:\s*\S+", "\n".join(exporter_blocks["otlp/tempo"]), re.MULTILINE):
@@ -313,6 +318,8 @@ if not re.search(r"^    endpoint:\s*\"?https?://[^\"\s]+/otlp\"?\s*$", "\n".join
     raise SystemExit("Loki exporter endpoint is missing")
 if not re.search(r"^    metrics_endpoint:\s*\$\{OTEL_HEVY_VM_METRICS_ENDPOINT\}\s*$", "\n".join(exporter_blocks["otlphttp/victoriametrics_hevy"]), re.MULTILINE):
     raise SystemExit("Hevy VictoriaMetrics exporter must use its environment endpoint")
+if enforce_usage and not re.search(r"^    metrics_endpoint:\s*\$\{OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT\}\s*$", "\n".join(exporter_blocks["otlphttp/victoriametrics_hevy_usage"]), re.MULTILINE):
+    raise SystemExit("Hevy usage VictoriaMetrics exporter must use its environment endpoint")
 
 service_index, service_body = find_section("service")
 if service_index is None:
@@ -341,7 +348,8 @@ def list_field(body, name):
 tempo = [name for name, body in pipeline_blocks.items() if "otlp/tempo" in list_field(body, "exporters")]
 loki = [name for name, body in pipeline_blocks.items() if "otlphttp/loki" in list_field(body, "exporters")]
 metrics = [(name, body) for name, body in pipeline_blocks.items() if "otlphttp/victoriametrics_hevy" in list_field(body, "exporters")]
-if not tempo or not loki or len(metrics) != 1:
+usage_metrics = [(name, body) for name, body in pipeline_blocks.items() if "otlphttp/victoriametrics_hevy_usage" in list_field(body, "exporters")]
+if not tempo or not loki or len(metrics) != 1 or (enforce_usage and len(usage_metrics) != 1):
     raise SystemExit("required Tempo/Loki/Hevy metrics pipeline roles are missing")
 metrics_processors = list_field(metrics[0][1], "processors")
 required_processors = ["memory_limiter", "filter/hevy_metrics", "batch"]
@@ -352,6 +360,30 @@ if any(processor not in metrics_processors for processor in required_processors)
 processor_positions = [metrics_processors.index(processor) for processor in required_processors]
 if processor_positions != sorted(processor_positions):
     raise SystemExit("Hevy metrics pipeline processors are out of order")
+if enforce_usage:
+    _usage_pipeline_name, usage_pipeline_body = usage_metrics[0]
+    usage_processors = list_field(usage_pipeline_body, "processors")
+    required_usage_processors = ["memory_limiter", "transform/hevy_usage_resource_cardinality", "batch"]
+    if any(processor not in usage_processors for processor in required_usage_processors):
+        raise SystemExit("Hevy usage metrics pipeline must apply resource cardinality protection before batching")
+    usage_positions = [usage_processors.index(processor) for processor in required_usage_processors]
+    if usage_positions != sorted(usage_positions):
+        raise SystemExit("Hevy usage metrics pipeline processors are out of order")
+    required_usage_routes = (
+        "routing/hevy_usage:",
+        "span_metrics/user_activity:",
+        "span_metrics/tool_usage:",
+        "span_metrics/worker_requests:",
+        "traces/hevy_user_activity:",
+        "traces/hevy_tool_usage:",
+        "traces/hevy_worker_requests:",
+        "metrics/hevy_usage:",
+        "traces/hevy_usage_source:\n      receivers: [otlp]\n      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]\n      exporters: [routing/hevy_usage]",
+        "exporters: [otlp/tempo, otlphttp/honeycomb]",
+        "receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
+    )
+    if any(route not in text for route in required_usage_routes):
+        raise SystemExit("Hevy usage routing and span-metrics pipeline roles are missing")
 PY
 
 if [[ -e $release_dir && ! -d $release_dir ]]; then
