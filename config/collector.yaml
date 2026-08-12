@@ -55,8 +55,14 @@ processors:
   transform/cloudflare_worker_resource:
     error_mode: ignore
     trace_statements:
-      - 'set(resource.attributes["service.version"], resource.attributes["faas.version"]) where resource.attributes["cloud.provider"] == "cloudflare" and resource.attributes["service.name"] == "hevy-mcp" and (resource.attributes["service.version"] == nil or resource.attributes["service.version"] == "") and resource.attributes["faas.version"] != nil and resource.attributes["faas.version"] != ""'
-      - 'set(resource.attributes["service.name"], "hevy-worker") where resource.attributes["cloud.provider"] == "cloudflare" and resource.attributes["service.name"] == "hevy-mcp"'
+      - 'set(resource.attributes["service.version"], resource.attributes["faas.version"]) where resource.attributes["cloud.provider"] == "cloudflare" and resource.attributes["service.name"] == "hevy-mcp" and span.attributes["mcp.transport"] != "stdio" and (resource.attributes["service.version"] == nil or resource.attributes["service.version"] == "") and resource.attributes["faas.version"] != nil and resource.attributes["faas.version"] != ""'
+      - 'set(resource.attributes["service.name"], "hevy-worker") where resource.attributes["cloud.provider"] == "cloudflare" and resource.attributes["service.name"] == "hevy-mcp" and span.attributes["mcp.transport"] != "stdio"'
+  transform/normalize_mcp_transport:
+    error_mode: ignore
+    trace_statements:
+      - 'set(span.attributes["mcp.transport"], "stdio") where span.attributes["mcp.transport"] == "stdio"'
+      - 'set(span.attributes["mcp.transport"], "unknown") where span.attributes["mcp.transport"] == nil'
+      - 'set(span.attributes["mcp.transport"], "unknown") where span.attributes["mcp.transport"] != nil and span.attributes["mcp.transport"] != "stdio"'
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -108,6 +114,7 @@ connectors:
     table:
       - condition: >-
           resource.attributes["cloud.provider"] == "cloudflare"
+          and span.attributes["mcp.transport"] != "stdio"
           and span.attributes["user.hash"] != nil
           and (
             span.attributes["mcp.span.category"] == "tool"
@@ -119,6 +126,7 @@ connectors:
         pipelines: [traces/hevy_user_activity]
       - condition: >-
           resource.attributes["cloud.provider"] == "cloudflare"
+          and span.attributes["mcp.transport"] != "stdio"
           and span.attributes["mcp.operation.kind"] == "tool"
           and (
             span.attributes["mcp.span.category"] == "tool"
@@ -128,9 +136,36 @@ connectors:
         pipelines: [traces/hevy_tool_usage]
       - condition: >-
           resource.attributes["cloud.provider"] == "cloudflare"
+          and span.attributes["mcp.transport"] != "stdio"
           and span.kind == SPAN_KIND_SERVER
         action: copy
         pipelines: [traces/hevy_worker_requests]
+
+  routing/hevy_usage_node:
+    error_mode: ignore
+    table:
+      - condition: >-
+          resource.attributes["service.name"] == "hevy-mcp"
+          and span.attributes["mcp.transport"] == "stdio"
+          and span.attributes["user.hash"] != nil
+          and (
+            span.attributes["mcp.span.category"] == "tool"
+            or span.attributes["mcp.span.category"] == "discovery"
+            or span.attributes["mcp.span.category"] == "prompt"
+            or span.attributes["mcp.span.category"] == "resource"
+          )
+        action: copy
+        pipelines: [traces/hevy_user_activity]
+      - condition: >-
+          resource.attributes["service.name"] == "hevy-mcp"
+          and span.attributes["mcp.transport"] == "stdio"
+          and span.attributes["mcp.operation.kind"] == "tool"
+          and (
+            span.attributes["mcp.span.category"] == "tool"
+            or span.attributes["mcp.span.category"] == "discovery"
+          )
+        action: copy
+        pipelines: [traces/hevy_tool_usage]
 
   span_metrics/user_activity:
     namespace: hevy_user_activity
@@ -139,6 +174,8 @@ connectors:
     exclude_dimensions: [span.name, span.kind, status.code, collector.instance.id]
     dimensions:
       - name: user.hash
+      - name: mcp.transport
+        default: unknown
       - name: geo.locality.name
       - name: geo.locality.region
       - name: geo.country.code
@@ -162,6 +199,8 @@ connectors:
       - name: hevy.feature
       - name: mcp.tool.kind
       - name: mcp.tool.operation
+      - name: mcp.transport
+        default: unknown
       - name: geo.locality.name
       - name: geo.locality.region
       - name: geo.country.code
@@ -258,14 +297,18 @@ service:
       exporters: [otlp/tempo, otlphttp/honeycomb]
     traces/hevy_usage_source:
       receivers: [otlp]
-      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]
+      processors: [memory_limiter, transform/normalize_mcp_transport, transform/cloudflare_worker_resource, batch]
       exporters: [routing/hevy_usage]
+    traces/hevy_usage_node_source:
+      receivers: [otlp]
+      processors: [memory_limiter, transform/normalize_mcp_transport, batch]
+      exporters: [routing/hevy_usage_node]
     traces/hevy_user_activity:
-      receivers: [routing/hevy_usage]
+      receivers: [routing/hevy_usage, routing/hevy_usage_node]
       processors: [memory_limiter, batch]
       exporters: [span_metrics/user_activity]
     traces/hevy_tool_usage:
-      receivers: [routing/hevy_usage]
+      receivers: [routing/hevy_usage, routing/hevy_usage_node]
       processors: [memory_limiter, batch]
       exporters: [span_metrics/tool_usage]
     traces/hevy_worker_requests:

@@ -378,12 +378,99 @@ if enforce_usage:
         "traces/hevy_tool_usage:",
         "traces/hevy_worker_requests:",
         "metrics/hevy_usage:",
-        "traces/hevy_usage_source:\n      receivers: [otlp]\n      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]\n      exporters: [routing/hevy_usage]",
+        "traces/hevy_usage_source:\n      receivers: [otlp]\n      processors: [memory_limiter, transform/normalize_mcp_transport, transform/cloudflare_worker_resource, batch]\n      exporters: [routing/hevy_usage]",
+        "traces/hevy_usage_node_source:\n      receivers: [otlp]\n      processors: [memory_limiter, transform/normalize_mcp_transport, batch]\n      exporters: [routing/hevy_usage_node]",
+        "receivers: [routing/hevy_usage, routing/hevy_usage_node]",
+        "routing/hevy_usage_node:",
+        "transform/normalize_mcp_transport:",
         "exporters: [otlp/tempo, otlphttp/honeycomb]",
         "receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
     )
     if any(route not in text for route in required_usage_routes):
         raise SystemExit("Hevy usage routing and span-metrics pipeline roles are missing")
+    node_route_start = text.find("  routing/hevy_usage_node:\n")
+    node_route_end = text.find("  span_metrics/user_activity:\n", node_route_start)
+    if node_route_start == -1 or node_route_end == -1:
+        raise SystemExit("Node usage routing connector is missing")
+    node_route = text[node_route_start:node_route_end]
+    node_entries = []
+    current_entry = []
+    for line in node_route.splitlines():
+        if line.startswith("      - condition:"):
+            if current_entry:
+                node_entries.append("\n".join(current_entry))
+            current_entry = [line]
+        elif current_entry:
+            current_entry.append(line)
+    if current_entry:
+        node_entries.append("\n".join(current_entry))
+    if len(node_entries) != 2:
+        raise SystemExit("Node usage routing must contain exactly two table entries")
+
+    seen_node_profiles = set()
+    for entry in node_entries:
+        if 'resource.attributes["service.name"] == "hevy-mcp"' not in entry:
+            raise SystemExit("Every Node usage route must require the hevy-mcp service")
+        if 'span.attributes["mcp.transport"] == "stdio"' not in entry:
+            raise SystemExit("Every Node usage route must require stdio transport")
+        pipeline_match = re.search(r"^        pipelines: \[(.*?)\]$", entry, re.MULTILINE)
+        if pipeline_match is None:
+            raise SystemExit("Every Node usage route must declare one destination")
+        destinations = [item.strip() for item in pipeline_match.group(1).split(",") if item.strip()]
+        if len(destinations) != 1:
+            raise SystemExit("Every Node usage route must declare exactly one destination")
+        if "traces/hevy_worker_requests" in destinations:
+            raise SystemExit("Node usage routes must not target Worker requests")
+        has_user_hash = 'span.attributes["user.hash"] != nil' in entry
+        has_operation_kind = 'span.attributes["mcp.operation.kind"] == "tool"' in entry
+        if has_user_hash == has_operation_kind:
+            raise SystemExit("Node usage route predicates must identify one usage profile")
+        if has_user_hash:
+            required_categories = (
+                'span.attributes["mcp.span.category"] == "tool"',
+                'span.attributes["mcp.span.category"] == "discovery"',
+                'span.attributes["mcp.span.category"] == "prompt"',
+                'span.attributes["mcp.span.category"] == "resource"',
+            )
+            if any(category not in entry for category in required_categories):
+                raise SystemExit("Node user-activity route categories are incomplete")
+            if destinations != ["traces/hevy_user_activity"]:
+                raise SystemExit("Node user-activity route must target traces/hevy_user_activity")
+            seen_node_profiles.add("user_activity")
+        else:
+            required_categories = (
+                'span.attributes["mcp.span.category"] == "tool"',
+                'span.attributes["mcp.span.category"] == "discovery"',
+            )
+            if any(category not in entry for category in required_categories):
+                raise SystemExit("Node tool-usage route categories are incomplete")
+            if destinations != ["traces/hevy_tool_usage"]:
+                raise SystemExit("Node tool-usage route must target traces/hevy_tool_usage")
+            seen_node_profiles.add("tool_usage")
+    if seen_node_profiles != {"user_activity", "tool_usage"}:
+        raise SystemExit("Node usage routing must define user activity and tool usage entries")
+
+    worker_route_start = text.find("  routing/hevy_usage:\n")
+    if worker_route_start == -1 or worker_route_start >= node_route_start:
+        raise SystemExit("Worker usage routing connector is missing")
+    worker_route = text[worker_route_start:node_route_start]
+    if worker_route.count('span.attributes["mcp.transport"] != "stdio"') != 3:
+        raise SystemExit("Worker usage routing must exclude Node stdio spans from every profile")
+    transform_start = text.find("  transform/cloudflare_worker_resource:\n")
+    transform_end = text.find("  transform/normalize_mcp_transport:\n", transform_start)
+    transform_block = text[transform_start:transform_end]
+    if transform_start == -1 or transform_end == -1 or transform_block.count('span.attributes["mcp.transport"] != "stdio"') != 2:
+        raise SystemExit("Cloudflare resource transform must exclude stdio spans")
+    normalizer_start = text.find("  transform/normalize_mcp_transport:\n")
+    normalizer_end = text.find("\n  memory_limiter:\n", normalizer_start)
+    normalizer_block = text[normalizer_start:normalizer_end]
+    required_normalizer_statements = (
+        'set(span.attributes["mcp.transport"], "stdio") where span.attributes["mcp.transport"] == "stdio"',
+        'set(span.attributes["mcp.transport"], "unknown") where span.attributes["mcp.transport"] == nil',
+        'set(span.attributes["mcp.transport"], "unknown") where span.attributes["mcp.transport"] != nil and span.attributes["mcp.transport"] != "stdio"',
+    )
+    if normalizer_start == -1 or normalizer_end == -1 or any(statement not in normalizer_block for statement in required_normalizer_statements):
+        raise SystemExit("mcp.transport normalization must be bounded to stdio or unknown")
 PY
 
 if [[ -e $release_dir && ! -d $release_dir ]]; then

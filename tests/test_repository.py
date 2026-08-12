@@ -42,12 +42,14 @@ class RepositoryTests(unittest.TestCase):
             "transform/hevy_metrics_cardinality",
             "transform/hevy_usage_resource_cardinality",
             "routing/hevy_usage:",
+            "routing/hevy_usage_node:",
             "span_metrics/user_activity:",
             "span_metrics/tool_usage:",
             "span_metrics/worker_requests:",
             "metrics/hevy_victoriametrics:",
             "metrics/hevy_usage:",
             "traces/hevy_usage_source:",
+            "traces/hevy_usage_node_source:",
             "traces/hevy_user_activity:",
             "traces/hevy_tool_usage:",
             "traces/hevy_worker_requests:",
@@ -56,13 +58,19 @@ class RepositoryTests(unittest.TestCase):
             'set(resource.attributes["service.version"]',
             'set(resource.attributes["service.name"], "hevy-worker")',
             "exporters: [otlp/tempo, otlphttp/honeycomb]",
-            "processors: [memory_limiter, transform/cloudflare_worker_resource, batch]",
+            "processors: [memory_limiter, transform/normalize_mcp_transport, transform/cloudflare_worker_resource, batch]",
+            "processors: [memory_limiter, transform/normalize_mcp_transport, batch]",
+            "transform/normalize_mcp_transport",
             "exporters: [routing/hevy_usage]",
+            "exporters: [routing/hevy_usage_node]",
+            "receivers: [routing/hevy_usage, routing/hevy_usage_node]",
+            'span.attributes["mcp.transport"] == "stdio"',
             "exporters: [otlphttp/loki]",
             "exporters: [otlphttp/victoriametrics_hevy]",
             "exporters: [otlphttp/victoriametrics_hevy_usage]",
             'metrics_endpoint: ${OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT}',
             "receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
+            "default: unknown",
             'context: datapoint',
             'delete_key(attributes, "mcp.tool.result.has_structured_content") where metric.name == "mcp.tool.duration_ms"',
             'delete_key(attributes, "mcp.tool.result.content_count_bucket") where metric.name == "mcp.tool.duration_ms"',
@@ -73,6 +81,132 @@ class RepositoryTests(unittest.TestCase):
             'delete_key(attributes, "error_code") where metric.name == "hevy.api.duration_ms"',
         ):
             self.assertIn(required, config)
+
+    def test_node_stdio_usage_is_separate_and_has_no_worker_location_route(self) -> None:
+        config = (ROOT / "config/collector.yaml").read_text()
+        worker_start = config.index("  routing/hevy_usage:\n")
+        node_start = config.index("  routing/hevy_usage_node:\n", worker_start)
+        node_end = config.index("  span_metrics/user_activity:\n", node_start)
+        worker_route = config[worker_start:node_start]
+        node_route = config[node_start:node_end]
+        self.assertEqual(worker_route.count('span.attributes["mcp.transport"] != "stdio"'), 3)
+        for required in (
+            'resource.attributes["service.name"] == "hevy-mcp"',
+            'span.attributes["mcp.transport"] == "stdio"',
+            'span.attributes["user.hash"] != nil',
+            'span.attributes["mcp.operation.kind"] == "tool"',
+        ):
+            self.assertIn(required, node_route)
+        self.assertNotIn("SPAN_KIND_SERVER", node_route)
+
+        node_source = config[config.index("    traces/hevy_usage_node_source:"):config.index("    traces/hevy_user_activity:")]
+        self.assertIn("processors: [memory_limiter, transform/normalize_mcp_transport, batch]", node_source)
+        self.assertNotIn("transform/cloudflare_worker_resource", node_source)
+        worker_source = config[config.index("    traces/hevy_usage_source:"):config.index("    traces/hevy_usage_node_source:")]
+        self.assertIn("processors: [memory_limiter, transform/normalize_mcp_transport, transform/cloudflare_worker_resource, batch]", worker_source)
+        worker_requests = config[config.index("    traces/hevy_worker_requests:"):config.index("    logs:")]
+        self.assertIn("receivers: [routing/hevy_usage]", worker_requests)
+        self.assertNotIn("routing/hevy_usage_node", worker_requests)
+
+        for entry in node_route.split("- condition:")[1:]:
+            has_user_hash = "user.hash" in entry
+            has_operation_kind = "mcp.operation.kind" in entry
+            if has_user_hash and not has_operation_kind:
+                self.assertIn("traces/hevy_user_activity", entry)
+                self.assertNotIn("traces/hevy_worker_requests", entry)
+            elif has_operation_kind and not has_user_hash:
+                self.assertIn("traces/hevy_tool_usage", entry)
+                self.assertNotIn("traces/hevy_worker_requests", entry)
+
+    def test_node_usage_dimensions_are_bounded_without_locality_defaults(self) -> None:
+        config = (ROOT / "config/collector.yaml").read_text()
+        user_start = config.index("  span_metrics/user_activity:\n")
+        tool_start = config.index("  span_metrics/tool_usage:\n", user_start)
+        worker_start = config.index("  span_metrics/worker_requests:\n", tool_start)
+        user_profile = config[user_start:tool_start]
+        tool_profile = config[tool_start:worker_start]
+        worker_profile = config[worker_start:config.index("\nexporters:\n", worker_start)]
+        for profile in (user_profile, tool_profile):
+            self.assertIn("- name: mcp.transport\n        default: unknown", profile)
+            self.assertIn("- name: cloud.provider\n        default: local", profile)
+            self.assertIn("aggregation_temporality: AGGREGATION_TEMPORALITY_CUMULATIVE", profile)
+        self.assertNotIn("mcp.transport", worker_profile)
+        for profile in (user_profile, tool_profile):
+            self.assertIn("geo.locality.name", profile)
+            self.assertNotIn("geo.locality.name\n        default:", profile)
+
+        transform_start = config.index("  transform/normalize_mcp_transport:\n")
+        transform_end = config.index("\nconnectors:\n", transform_start)
+        transform_block = config[transform_start:transform_end]
+        self.assertIn('set(span.attributes["mcp.transport"], "stdio") where span.attributes["mcp.transport"] == "stdio"', transform_block)
+        self.assertIn('set(span.attributes["mcp.transport"], "unknown") where span.attributes["mcp.transport"] == nil', transform_block)
+        self.assertIn('set(span.attributes["mcp.transport"], "unknown") where span.attributes["mcp.transport"] != nil and span.attributes["mcp.transport"] != "stdio"', transform_block)
+        cloudflare_start = config.index("  transform/cloudflare_worker_resource:\n")
+        cloudflare_block = config[cloudflare_start:transform_start]
+        self.assertEqual(cloudflare_block.count('span.attributes["mcp.transport"] != "stdio"'), 2)
+
+    def test_node_route_validators_reject_swapped_and_worker_destinations(self) -> None:
+        config = (ROOT / "config/collector.yaml").read_text()
+        node_start = config.index("  routing/hevy_usage_node:\n")
+        node_end = config.index("  span_metrics/user_activity:\n", node_start)
+        node_route = config[node_start:node_end]
+        swapped_node_route = (
+            node_route.replace(
+                "pipelines: [traces/hevy_user_activity]",
+                "pipelines: [traces/__swapped_user_activity__]",
+                1,
+            )
+            .replace(
+                "pipelines: [traces/hevy_tool_usage]",
+                "pipelines: [traces/hevy_user_activity]",
+                1,
+            )
+            .replace(
+                "pipelines: [traces/__swapped_user_activity__]",
+                "pipelines: [traces/hevy_tool_usage]",
+                1,
+            )
+        )
+        worker_node_route = node_route.replace(
+            "pipelines: [traces/hevy_user_activity]",
+            "pipelines: [traces/hevy_worker_requests]",
+            1,
+        )
+        swapped = config[:node_start] + swapped_node_route + config[node_end:]
+        worker_destination = config[:node_start] + worker_node_route + config[node_end:]
+        for mutated, expected in (
+            (swapped, "Node user-activity route must target"),
+            (worker_destination, "Node usage routes must not target Worker requests"),
+        ):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                candidate = root / "collector.yaml"
+                candidate.write_text(mutated)
+                config_result = subprocess.run(
+                    ["python3", "scripts/validate-config.py", str(candidate)],
+                    cwd=ROOT,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(config_result.returncode, 0)
+                self.assertIn(expected, config_result.stderr)
+
+                updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
+                marker = 'python3 - "$candidate_config" "$bundle_kind" <<\'PY\'\n'
+                start = updater.index(marker) + len(marker)
+                end = updater.index("\nPY\n", start)
+                policy = root / "policy.py"
+                policy.write_text(updater[start:end])
+                policy_result = subprocess.run(
+                    ["python3", str(policy), str(candidate), "current"],
+                    cwd=ROOT,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(policy_result.returncode, 0)
+                self.assertIn(expected, policy_result.stderr)
 
     def test_retired_exporters_have_no_pipeline_references(self) -> None:
         config = (ROOT / "config/collector.yaml").read_text().lower()
@@ -146,6 +280,13 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("OTEL_HEVY_VM_METRICS_ENDPOINT", updater)
         self.assertIn("OTEL_HEVY_USAGE_VM_METRICS_ENDPOINT", updater)
         self.assertIn("transform/hevy_usage_resource_cardinality", updater)
+        self.assertIn("routing/hevy_usage_node", updater)
+        self.assertIn("transform/normalize_mcp_transport", updater)
+        self.assertIn('span.attributes["mcp.transport"] == "stdio"', updater)
+        self.assertIn('span.attributes["mcp.transport"] != "stdio"', updater)
+        self.assertIn("Node usage routing must contain exactly two table entries", updater)
+        self.assertIn("Node user-activity route must target traces/hevy_user_activity", updater)
+        self.assertIn("Node tool-usage route must target traces/hevy_tool_usage", updater)
         self.assertIn("Hevy usage routing and span-metrics pipeline roles are missing", updater)
 
     def test_collector_updater_accepts_legacy_bundles_for_rollback(self) -> None:
@@ -486,6 +627,10 @@ class RepositoryTests(unittest.TestCase):
             (fake_bin / "curl").chmod(0o755)
             (fake_bin / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n")
             (fake_bin / "systemctl").chmod(0o755)
+            (fake_bin / "od").write_text("#!/usr/bin/env bash\nprintf 'abcdef0123456789abcdef0123456789'\n")
+            (fake_bin / "od").chmod(0o755)
+            (fake_bin / "cmp").write_text("#!/usr/bin/env bash\nexec /usr/bin/cmp \"$@\"\n")
+            (fake_bin / "cmp").chmod(0o755)
 
             env = os.environ.copy()
             env["PATH"] = f"{fake_bin}:{env['PATH']}"
