@@ -57,6 +57,11 @@ processors:
     trace_statements:
       - 'set(resource.attributes["service.version"], resource.attributes["faas.version"]) where resource.attributes["cloud.provider"] == "cloudflare" and resource.attributes["service.name"] == "hevy-mcp" and (resource.attributes["service.version"] == nil or resource.attributes["service.version"] == "") and resource.attributes["faas.version"] != nil and resource.attributes["faas.version"] != ""'
       - 'set(resource.attributes["service.name"], "hevy-worker") where resource.attributes["cloud.provider"] == "cloudflare" and resource.attributes["service.name"] == "hevy-mcp"'
+  transform/normalize_mcp_transport:
+    error_mode: ignore
+    trace_statements:
+      - 'set(span.attributes["mcp.transport"], "stdio") where span.attributes["mcp.transport"] == "stdio"'
+      - 'set(span.attributes["mcp.transport"], "unknown") where span.attributes["mcp.transport"] != nil and span.attributes["mcp.transport"] != "stdio"'
   memory_limiter:
     check_interval: 1s
     limit_mib: 256
@@ -288,11 +293,11 @@ service:
       exporters: [otlp/tempo, otlphttp/honeycomb]
     traces/hevy_usage_source:
       receivers: [otlp]
-      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]
+      processors: [memory_limiter, transform/cloudflare_worker_resource, transform/normalize_mcp_transport, batch]
       exporters: [routing/hevy_usage]
     traces/hevy_usage_node_source:
       receivers: [otlp]
-      processors: [memory_limiter, batch]
+      processors: [memory_limiter, transform/normalize_mcp_transport, batch]
       exporters: [routing/hevy_usage_node]
     traces/hevy_user_activity:
       receivers: [routing/hevy_usage, routing/hevy_usage_node]

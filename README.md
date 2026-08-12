@@ -50,9 +50,11 @@ The Collector exports traces to Tempo, logs to Loki, Hevy application metrics
 to the dedicated 90-day VictoriaMetrics instance, and bounded usage rollups to
 the separate usage VictoriaMetrics instance. Usage rollups cover Cloudflare
 Worker traffic plus Node.js stdio tool and discovery spans. Node telemetry is
-represented as local/default infrastructure with `mcp.transport=stdio`; it
-never enters the Worker request/location profile, and no locality is fabricated
-for stdio spans. Legacy exporters are not release destinations. The metrics
+represented as local/default infrastructure with `mcp.transport=stdio`; the
+transport dimension is normalized to `stdio` or `unknown` before span-metrics
+aggregation to enforce bounded cardinality. Node spans never enter the Worker
+request/location profile, and no locality is fabricated for stdio spans. Legacy
+exporters are not release destinations. The metrics
 pipeline filters on
 `resource.attributes["service.name"] == "hevy-mcp"` before export, then applies
 the `transform/hevy_metrics_cardinality` storage guard. That metrics-only

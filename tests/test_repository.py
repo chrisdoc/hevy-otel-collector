@@ -58,8 +58,9 @@ class RepositoryTests(unittest.TestCase):
             'set(resource.attributes["service.version"]',
             'set(resource.attributes["service.name"], "hevy-worker")',
             "exporters: [otlp/tempo, otlphttp/honeycomb]",
-            "processors: [memory_limiter, transform/cloudflare_worker_resource, batch]",
-            "processors: [memory_limiter, batch]",
+            "processors: [memory_limiter, transform/cloudflare_worker_resource, transform/normalize_mcp_transport, batch]",
+            "processors: [memory_limiter, transform/normalize_mcp_transport, batch]",
+            "transform/normalize_mcp_transport",
             "exporters: [routing/hevy_usage]",
             "exporters: [routing/hevy_usage_node]",
             "receivers: [routing/hevy_usage, routing/hevy_usage_node]",
@@ -99,11 +100,23 @@ class RepositoryTests(unittest.TestCase):
         self.assertNotIn("SPAN_KIND_SERVER", node_route)
 
         node_source = config[config.index("    traces/hevy_usage_node_source:"):config.index("    traces/hevy_user_activity:")]
-        self.assertIn("processors: [memory_limiter, batch]", node_source)
+        self.assertIn("processors: [memory_limiter, transform/normalize_mcp_transport, batch]", node_source)
         self.assertNotIn("transform/cloudflare_worker_resource", node_source)
+        worker_source = config[config.index("    traces/hevy_usage_source:"):config.index("    traces/hevy_usage_node_source:")]
+        self.assertIn("processors: [memory_limiter, transform/cloudflare_worker_resource, transform/normalize_mcp_transport, batch]", worker_source)
         worker_requests = config[config.index("    traces/hevy_worker_requests:"):config.index("    logs:")]
         self.assertIn("receivers: [routing/hevy_usage]", worker_requests)
         self.assertNotIn("routing/hevy_usage_node", worker_requests)
+
+        for entry in node_route.split("- condition:")[1:]:
+            has_user_hash = "user.hash" in entry
+            has_operation_kind = "mcp.operation.kind" in entry
+            if has_user_hash and not has_operation_kind:
+                self.assertIn("traces/hevy_user_activity", entry)
+                self.assertNotIn("traces/hevy_worker_requests", entry)
+            elif has_operation_kind and not has_user_hash:
+                self.assertIn("traces/hevy_tool_usage", entry)
+                self.assertNotIn("traces/hevy_worker_requests", entry)
 
     def test_node_usage_dimensions_are_bounded_without_locality_defaults(self) -> None:
         config = (ROOT / "config/collector.yaml").read_text()
@@ -121,6 +134,12 @@ class RepositoryTests(unittest.TestCase):
         for profile in (user_profile, tool_profile):
             self.assertIn("geo.locality.name", profile)
             self.assertNotIn("geo.locality.name\n        default:", profile)
+
+        transform_start = config.index("  transform/normalize_mcp_transport:\n")
+        transform_end = config.index("\nconnectors:\n", transform_start)
+        transform_block = config[transform_start:transform_end]
+        self.assertIn('set(span.attributes["mcp.transport"], "stdio") where span.attributes["mcp.transport"] == "stdio"', transform_block)
+        self.assertIn('set(span.attributes["mcp.transport"], "unknown") where span.attributes["mcp.transport"] != nil and span.attributes["mcp.transport"] != "stdio"', transform_block)
 
     def test_retired_exporters_have_no_pipeline_references(self) -> None:
         config = (ROOT / "config/collector.yaml").read_text().lower()
@@ -197,6 +216,9 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("routing/hevy_usage_node", updater)
         self.assertIn('span.attributes["mcp.transport"] == "stdio"', updater)
         self.assertIn("Hevy usage routing and span-metrics pipeline roles are missing", updater)
+        self.assertIn("transform/normalize_mcp_transport", updater)
+        self.assertIn("Node user-activity route must target traces/hevy_user_activity", updater)
+        self.assertIn("Node tool-usage route must target traces/hevy_tool_usage", updater)
 
     def test_collector_updater_accepts_legacy_bundles_for_rollback(self) -> None:
         updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
@@ -536,6 +558,10 @@ class RepositoryTests(unittest.TestCase):
             (fake_bin / "curl").chmod(0o755)
             (fake_bin / "systemctl").write_text("#!/usr/bin/env bash\nexit 0\n")
             (fake_bin / "systemctl").chmod(0o755)
+            (fake_bin / "od").write_text("#!/usr/bin/env bash\nprintf 'abcdef0123456789abcdef0123456789'\n")
+            (fake_bin / "od").chmod(0o755)
+            (fake_bin / "cmp").write_text("#!/usr/bin/env bash\nexec /usr/bin/cmp \"$@\"\n")
+            (fake_bin / "cmp").chmod(0o755)
 
             env = os.environ.copy()
             env["PATH"] = f"{fake_bin}:{env['PATH']}"

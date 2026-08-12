@@ -7,6 +7,8 @@
   `user.hash` is present.
 - Keep Node telemetry local/default, transport-bounded, and out of the
   Worker-only request/location profile without fabricating locality.
+- Normalize `mcp.transport` dimension to bounded values `stdio` or `unknown`
+  before span-metrics aggregation to ensure cardinality control.
 
 ## 1.4.0
 

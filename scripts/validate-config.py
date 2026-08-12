@@ -20,6 +20,7 @@ required = (
     "OTEL_HONEYCOMB_TEAM",
     "filter/hevy_mcp_noise",
     "transform/cloudflare_worker_resource",
+    "transform/normalize_mcp_transport",
     "syslog:",
     "otlphttp/loki:",
     "otlp/tempo:",
@@ -72,19 +73,19 @@ if "exporters: [otlp/tempo, otlphttp/honeycomb]" not in body:
 source_route = (
     "traces/hevy_usage_source:\n"
     "      receivers: [otlp]\n"
-    "      processors: [memory_limiter, transform/cloudflare_worker_resource, batch]\n"
+    "      processors: [memory_limiter, transform/cloudflare_worker_resource, transform/normalize_mcp_transport, batch]\n"
     "      exporters: [routing/hevy_usage]"
 )
 if source_route not in text:
-    raise SystemExit("Worker usage routing must retain its Cloudflare resource branch")
+    raise SystemExit("Worker usage routing must retain its Cloudflare resource branch and transport normalization")
 node_source_route = (
     "traces/hevy_usage_node_source:\n"
     "      receivers: [otlp]\n"
-    "      processors: [memory_limiter, batch]\n"
+    "      processors: [memory_limiter, transform/normalize_mcp_transport, batch]\n"
     "      exporters: [routing/hevy_usage_node]"
 )
 if node_source_route not in text:
-    raise SystemExit("Node usage routing must use a separate untransformed OTLP branch")
+    raise SystemExit("Node usage routing must normalize transport before span metrics")
 worker_route_start = text.find("  routing/hevy_usage:\n")
 node_route_start = text.find("  routing/hevy_usage_node:\n", worker_route_start)
 if worker_route_start == -1 or node_route_start == -1:
@@ -103,6 +104,29 @@ for required_node_condition in (
         raise SystemExit(f"Node usage routing condition is missing: {required_node_condition}")
 if "SPAN_KIND_SERVER" in node_route:
     raise SystemExit("Node usage routing must not feed the Worker request profile")
+node_route_lines = [line.strip() for line in node_route.split('\n') if line.strip()]
+current_condition_has_user_hash = False
+current_condition_has_operation_kind = False
+for i, line in enumerate(node_route_lines):
+    if 'condition:' in line:
+        current_condition_has_user_hash = False
+        current_condition_has_operation_kind = False
+        condition_block = '\n'.join(node_route_lines[i:min(i+15, len(node_route_lines))])
+        if '"user.hash"' in condition_block or "'user.hash'" in condition_block:
+            current_condition_has_user_hash = True
+        if '"mcp.operation.kind"' in condition_block or "'mcp.operation.kind'" in condition_block:
+            current_condition_has_operation_kind = True
+    if 'pipelines:' in line:
+        if current_condition_has_user_hash and 'mcp.operation.kind' not in node_route_lines[max(0, i-15):i]:
+            if 'hevy_user_activity' not in line:
+                raise SystemExit("Node user-activity route must target traces/hevy_user_activity")
+            if 'hevy_worker_requests' in line:
+                raise SystemExit("Node user-activity route must not target traces/hevy_worker_requests")
+        if current_condition_has_operation_kind and 'user.hash' not in node_route_lines[max(0, i-15):i]:
+            if 'hevy_tool_usage' not in line:
+                raise SystemExit("Node tool-usage route must target traces/hevy_tool_usage")
+            if 'hevy_worker_requests' in line:
+                raise SystemExit("Node tool-usage route must not target traces/hevy_worker_requests")
 if "metrics/hevy_victoriametrics:" not in text:
     raise SystemExit("Hevy VictoriaMetrics metrics pipeline is missing")
 if "exporters: [otlphttp/victoriametrics_hevy]" not in text:
