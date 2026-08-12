@@ -45,9 +45,10 @@ The release configuration routes traces to Tempo, logs to Loki, and only
 VictoriaMetrics OTLP endpoint supplied by `OTEL_HEVY_VM_METRICS_ENDPOINT`.
 Cloudflare Worker spans are copied into three independent, count-only
 spanmetrics profiles for user activity, tool usage, and Worker requests. Node
-`hevy-mcp` stdio spans enter a separate, untransformed source branch and a
-separate routing connector; tool and discovery spans join the shared tool-usage
-profile, while spans with `user.hash` join user activity. The `mcp.transport`
+`hevy-mcp` stdio spans enter a separate source branch that bypasses the Worker
+resource transform and a separate routing connector; tool and discovery spans
+join the shared tool-usage profile, while spans with `user.hash` join user
+activity. The `mcp.transport`
 dimension is normalized to `stdio` or `unknown` before span-metrics aggregation
 to ensure bounded cardinality. Node series use the local/default
 `cloud.provider` dimension. They never enter the Worker request/location
