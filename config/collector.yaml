@@ -85,11 +85,7 @@ processors:
     error_mode: ignore
     metrics:
       metric:
-        - 'name != "hevy.api.calls"'
-        - 'name != "mcp.tool.invocations"'
-        - 'name != "mcp.tool.outcomes"'
-        - 'name != "mcp.tool.errors"'
-        - 'name != "mcp.stdio.parse_errors"'
+        - 'name != "hevy.api.calls" and name != "mcp.tool.invocations" and name != "mcp.tool.outcomes" and name != "mcp.tool.errors" and name != "mcp.stdio.parse_errors"'
   transform/hevy_metrics_dimensions:
     error_mode: ignore
     metric_statements:

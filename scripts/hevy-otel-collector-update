@@ -369,14 +369,8 @@ if enforce_cardinality:
     if allowlist_start == -1 or allowlist_end == -1:
         raise SystemExit("Hevy metrics allowlist is missing")
     allowlist_block = text[allowlist_start:allowlist_end]
-    allowed_metrics = (
-        'name != "hevy.api.calls"',
-        'name != "mcp.tool.invocations"',
-        'name != "mcp.tool.outcomes"',
-        'name != "mcp.tool.errors"',
-        'name != "mcp.stdio.parse_errors"',
-    )
-    if any(condition not in allowlist_block for condition in allowed_metrics):
+    allowed_metric_expression = 'name != "hevy.api.calls" and name != "mcp.tool.invocations" and name != "mcp.tool.outcomes" and name != "mcp.tool.errors" and name != "mcp.stdio.parse_errors"'
+    if allowed_metric_expression not in allowlist_block:
         raise SystemExit("Hevy metrics allowlist is broader than the approved counters and errors")
     dimensions_end = text.find("  transform/hevy_usage_resource_cardinality:\n", allowlist_end)
     if dimensions_end == -1:
