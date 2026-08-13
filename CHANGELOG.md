@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.6.1
+
+- Fix the Hevy metric allowlist filter so approved metrics are preserved.
+
 ## 1.6.0
 
 - Keep only bounded Hevy counters and error metrics in the 90-day
