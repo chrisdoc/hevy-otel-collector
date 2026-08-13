@@ -32,7 +32,8 @@ required = (
     "otlphttp/victoriametrics_hevy",
     "otlphttp/victoriametrics_hevy_usage",
     "filter/hevy_metrics",
-    "transform/hevy_metrics_cardinality",
+    "filter/hevy_metrics_allowlist",
+    "transform/hevy_metrics_dimensions",
     "transform/hevy_usage_resource_cardinality",
     "routing/hevy_usage:",
     "routing/hevy_usage_node:",
@@ -183,6 +184,33 @@ if "exporters: [otlphttp/victoriametrics_hevy]" not in text:
 if "exporters: [otlphttp/victoriametrics_hevy_usage]" not in text:
     raise SystemExit("Hevy usage metrics must use the usage VictoriaMetrics exporter")
 
+allowlist_start = text.find("  filter/hevy_metrics_allowlist:\n")
+allowlist_end = text.find("  transform/hevy_metrics_dimensions:\n", allowlist_start)
+if allowlist_start == -1 or allowlist_end == -1:
+    raise SystemExit("Hevy metrics allowlist is missing")
+allowlist_block = text[allowlist_start:allowlist_end]
+allowed_metrics = (
+    'name != "hevy.api.calls"',
+    'name != "mcp.tool.invocations"',
+    'name != "mcp.tool.outcomes"',
+    'name != "mcp.tool.errors"',
+    'name != "mcp.stdio.parse_errors"',
+)
+if any(condition not in allowlist_block for condition in allowed_metrics):
+    raise SystemExit("Hevy metrics allowlist must retain only bounded counters and errors")
+
+dimensions_start = allowlist_end
+dimensions_end = text.find("  transform/hevy_usage_resource_cardinality:\n", dimensions_start)
+if dimensions_end == -1:
+    raise SystemExit("Hevy metrics dimension transform is missing")
+dimensions_block = text[dimensions_start:dimensions_end]
+for statement in (
+    'keep_keys(resource.attributes, ["service.name"])',
+    'keep_keys(attributes, ["tool_name", "hevy.feature", "mcp.tool.operation", "outcome", "status_code"])',
+):
+    if statement not in dimensions_block:
+        raise SystemExit("Hevy metrics dimensions are not restricted to the approved allowlist")
+
 metrics_pipeline_start = text.find("    metrics/hevy_victoriametrics:\n", service_start)
 metrics_pipeline_end = text.find("  telemetry:\n", metrics_pipeline_start)
 if metrics_pipeline_start == -1 or metrics_pipeline_end == -1:
@@ -192,12 +220,18 @@ processors_match = re.search(r"^      processors: \[(.*?)\]$", metrics_pipeline,
 if processors_match is None:
     raise SystemExit("Hevy metrics processor list is missing")
 processors = [item.strip() for item in processors_match.group(1).split(",")]
-required_processors = ("memory_limiter", "filter/hevy_metrics", "transform/hevy_metrics_cardinality", "batch")
+required_processors = (
+    "memory_limiter",
+    "filter/hevy_metrics",
+    "filter/hevy_metrics_allowlist",
+    "transform/hevy_metrics_dimensions",
+    "batch",
+)
 if any(processor not in processors for processor in required_processors):
-    raise SystemExit("Hevy metrics processor list does not enforce cardinality protection")
+    raise SystemExit("Hevy metrics processor list does not enforce the reduced metric contract")
 positions = [processors.index(processor) for processor in required_processors]
 if positions != sorted(positions):
-    raise SystemExit("Hevy metrics processor order must retain cardinality protection before batch")
+    raise SystemExit("Hevy metrics processor order must apply the reduced metric contract before batch")
 
 if re.search(r"Bearer\s+(?!\$\{OTEL_INGEST_BEARER_TOKEN\})[A-Za-z0-9._~-]{12,}", text):
     raise SystemExit("config contains a bearer token literal")

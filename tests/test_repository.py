@@ -39,7 +39,8 @@ class RepositoryTests(unittest.TestCase):
             "otlphttp/victoriametrics_hevy",
             "otlphttp/victoriametrics_hevy_usage",
             "filter/hevy_metrics",
-            "transform/hevy_metrics_cardinality",
+            "filter/hevy_metrics_allowlist",
+            "transform/hevy_metrics_dimensions",
             "transform/hevy_usage_resource_cardinality",
             "routing/hevy_usage:",
             "routing/hevy_usage_node:",
@@ -72,13 +73,13 @@ class RepositoryTests(unittest.TestCase):
             "receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
             "default: unknown",
             'context: datapoint',
-            'delete_key(attributes, "mcp.tool.result.has_structured_content") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "mcp.tool.result.content_count_bucket") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "mcp.tool.result.item_count_bucket") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "mcp.tool.result.exercise_count_bucket") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "mcp.tool.result.set_count_bucket") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "error_category") where metric.name == "hevy.api.duration_ms"',
-            'delete_key(attributes, "error_code") where metric.name == "hevy.api.duration_ms"',
+            'name != "hevy.api.calls"',
+            'name != "mcp.tool.invocations"',
+            'name != "mcp.tool.outcomes"',
+            'name != "mcp.tool.errors"',
+            'name != "mcp.stdio.parse_errors"',
+            'keep_keys(resource.attributes, ["service.name"])',
+            'keep_keys(attributes, ["tool_name", "hevy.feature", "mcp.tool.operation", "outcome", "status_code"])',
         ):
             self.assertIn(required, config)
 
@@ -270,11 +271,9 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("HEVY_OTEL_UPDATER_REEXEC", updater)
         self.assertIn("restore_updater", updater)
         self.assertIn("required_processors", updater)
-        self.assertNotIn(
-            "processors: [memory_limiter, filter/hevy_metrics, "
-            "transform/hevy_metrics_cardinality, batch]",
-            updater,
-        )
+        self.assertIn("filter/hevy_metrics_allowlist", updater)
+        self.assertIn("transform/hevy_metrics_dimensions", updater)
+        self.assertIn("reduced metric contract", updater)
         self.assertIn("otlphttp/victoriametrics_hevy", updater)
         self.assertIn("otlphttp/victoriametrics_hevy_usage", updater)
         self.assertIn("OTEL_HEVY_VM_METRICS_ENDPOINT", updater)
