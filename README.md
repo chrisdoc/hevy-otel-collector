@@ -54,14 +54,18 @@ represented as local/default infrastructure with `mcp.transport=stdio`; the
 transport dimension is normalized to `stdio` or `unknown` before span-metrics
 aggregation to enforce bounded cardinality. Node spans never enter the Worker
 request/location profile, and no locality is fabricated for stdio spans. Legacy
-exporters are not release destinations. The metrics
-pipeline filters on
-`resource.attributes["service.name"] == "hevy-mcp"` before export, then applies
-the `transform/hevy_metrics_cardinality` storage guard. That metrics-only
-transform removes result-shape labels from `mcp.tool.duration_ms` and error
-labels from `hevy.api.duration_ms` before VictoriaMetrics. The corresponding
-trace details and API-counter error labels are retained, and session/startup
-metrics remain in the Hevy pipeline.
+exporters are not release destinations.
+
+The Hevy application-metrics pipeline is intentionally small: it keeps only
+`hevy.api.calls`, `mcp.tool.invocations`, `mcp.tool.outcomes`,
+`mcp.tool.errors`, and `mcp.stdio.parse_errors`. It drops the tool/API latency
+histograms and server/session lifecycle metrics, then keeps only the bounded
+`tool_name`, `hevy.feature`, `mcp.tool.operation`, `outcome`, and `status_code`
+datapoint attributes. Instance, runtime, client, endpoint, retry, and error
+labels are not retained in VictoriaMetrics; traces remain the detailed
+troubleshooting source. Tempo must not independently remote-write span metrics
+to the Hevy application-metrics endpoint; trace-derived usage rollups use the
+separate usage endpoint.
 
 The CI job additionally validates the config with the pinned Collector image
 and synthetic environment values. See [the architecture](docs/architecture.md)

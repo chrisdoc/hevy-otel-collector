@@ -354,12 +354,40 @@ if not tempo or not loki or len(metrics) != 1 or (enforce_usage and len(usage_me
 metrics_processors = list_field(metrics[0][1], "processors")
 required_processors = ["memory_limiter", "filter/hevy_metrics", "batch"]
 if enforce_cardinality:
-    required_processors.insert(2, "transform/hevy_metrics_cardinality")
+    required_processors[2:2] = [
+        "filter/hevy_metrics_allowlist",
+        "transform/hevy_metrics_dimensions",
+    ]
 if any(processor not in metrics_processors for processor in required_processors):
-    raise SystemExit("Hevy metrics pipeline must apply cardinality protection before batching")
+    raise SystemExit("Hevy metrics pipeline must apply the reduced metric contract before batching")
 processor_positions = [metrics_processors.index(processor) for processor in required_processors]
 if processor_positions != sorted(processor_positions):
     raise SystemExit("Hevy metrics pipeline processors are out of order")
+if enforce_cardinality:
+    allowlist_start = text.find("  filter/hevy_metrics_allowlist:\n")
+    allowlist_end = text.find("  transform/hevy_metrics_dimensions:\n", allowlist_start)
+    if allowlist_start == -1 or allowlist_end == -1:
+        raise SystemExit("Hevy metrics allowlist is missing")
+    allowlist_block = text[allowlist_start:allowlist_end]
+    allowed_metrics = (
+        'name != "hevy.api.calls"',
+        'name != "mcp.tool.invocations"',
+        'name != "mcp.tool.outcomes"',
+        'name != "mcp.tool.errors"',
+        'name != "mcp.stdio.parse_errors"',
+    )
+    if any(condition not in allowlist_block for condition in allowed_metrics):
+        raise SystemExit("Hevy metrics allowlist is broader than the approved counters and errors")
+    dimensions_end = text.find("  transform/hevy_usage_resource_cardinality:\n", allowlist_end)
+    if dimensions_end == -1:
+        raise SystemExit("Hevy metrics dimension transform is missing")
+    dimensions_block = text[allowlist_end:dimensions_end]
+    required_dimensions = (
+        'keep_keys(resource.attributes, ["service.name"])',
+        'keep_keys(attributes, ["tool_name", "hevy.feature", "mcp.tool.operation", "outcome", "status_code"])',
+    )
+    if any(statement not in dimensions_block for statement in required_dimensions):
+        raise SystemExit("Hevy metrics dimensions are broader than the approved allowlist")
 if enforce_usage:
     _usage_pipeline_name, usage_pipeline_body = usage_metrics[0]
     usage_processors = list_field(usage_pipeline_body, "processors")

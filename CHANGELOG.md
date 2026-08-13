@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.6.0
+
+- Keep only bounded Hevy counters and error metrics in the 90-day
+  VictoriaMetrics application store.
+- Drop tool/API latency histograms and server/session lifecycle metrics from
+  the application-metrics pipeline.
+- Strip instance, runtime, client, endpoint, retry, and error dimensions before
+  export; detailed diagnostics remain in traces.
+
 ## 1.5.0
 
 - Add a separate Node.js stdio usage source and routing connector for

@@ -63,12 +63,17 @@ predicate-to-destination associations before activation, so a later release
 cannot silently restore a retired storage route, drop the usage rollups, or
 route user-activity or tool-usage spans to the Worker request profile.
 
-After the service-name filter, the Hevy metrics pipeline applies
-`transform/hevy_metrics_cardinality` before batching and export. This
-metrics-only storage guard removes the result-shape attributes from
-`mcp.tool.duration_ms` and `error_category`/`error_code` from
-`hevy.api.duration_ms`, bounding VictoriaMetrics label cardinality without
-changing traces, API-call counter labels, or session/startup metrics. The usage
-pipeline separately removes non-analysis resource attributes before export;
-its spanmetrics profiles disable histograms and enforce explicit aggregation
-cardinality limits.
+After the service-name filter, the Hevy metrics pipeline applies an explicit
+allowlist before batching and export. It retains only
+`hevy.api.calls`, `mcp.tool.invocations`, `mcp.tool.outcomes`,
+`mcp.tool.errors`, and `mcp.stdio.parse_errors`; latency histograms and
+server/session lifecycle metrics are intentionally dropped. A datapoint
+allowlist retains only `tool_name`, `hevy.feature`, `mcp.tool.operation`,
+`outcome`, and `status_code`, while resource attributes are reduced to the
+fixed service name. Detailed endpoint, retry, error, client, runtime, and
+instance information remains available in traces rather than the 90-day
+metrics store. The usage pipeline separately removes non-analysis resource
+attributes before export; its spanmetrics profiles disable histograms and
+its count-only rollups remain the sole trace-derived metrics destination.
+Tempo's metrics-generator remote-write to the application-metrics endpoint is
+an external operational setting and must remain disabled.

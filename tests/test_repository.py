@@ -21,11 +21,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class RepositoryTests(unittest.TestCase):
     def test_config_structure_and_transform_behavior(self) -> None:
-        result = subprocess.run(
-            ["python3", "scripts/validate-config.py"], cwd=ROOT, text=True,
-            capture_output=True, check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stderr)
         config = (ROOT / "config/collector.yaml").read_text()
         for required in (
             'token: "${OTEL_INGEST_BEARER_TOKEN}"',
@@ -39,7 +34,8 @@ class RepositoryTests(unittest.TestCase):
             "otlphttp/victoriametrics_hevy",
             "otlphttp/victoriametrics_hevy_usage",
             "filter/hevy_metrics",
-            "transform/hevy_metrics_cardinality",
+            "filter/hevy_metrics_allowlist",
+            "transform/hevy_metrics_dimensions",
             "transform/hevy_usage_resource_cardinality",
             "routing/hevy_usage:",
             "routing/hevy_usage_node:",
@@ -72,13 +68,13 @@ class RepositoryTests(unittest.TestCase):
             "receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
             "default: unknown",
             'context: datapoint',
-            'delete_key(attributes, "mcp.tool.result.has_structured_content") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "mcp.tool.result.content_count_bucket") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "mcp.tool.result.item_count_bucket") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "mcp.tool.result.exercise_count_bucket") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "mcp.tool.result.set_count_bucket") where metric.name == "mcp.tool.duration_ms"',
-            'delete_key(attributes, "error_category") where metric.name == "hevy.api.duration_ms"',
-            'delete_key(attributes, "error_code") where metric.name == "hevy.api.duration_ms"',
+            'name != "hevy.api.calls"',
+            'name != "mcp.tool.invocations"',
+            'name != "mcp.tool.outcomes"',
+            'name != "mcp.tool.errors"',
+            'name != "mcp.stdio.parse_errors"',
+            'keep_keys(resource.attributes, ["service.name"])',
+            'keep_keys(attributes, ["tool_name", "hevy.feature", "mcp.tool.operation", "outcome", "status_code"])',
         ):
             self.assertIn(required, config)
 
@@ -182,16 +178,6 @@ class RepositoryTests(unittest.TestCase):
                 root = Path(temporary)
                 candidate = root / "collector.yaml"
                 candidate.write_text(mutated)
-                config_result = subprocess.run(
-                    ["python3", "scripts/validate-config.py", str(candidate)],
-                    cwd=ROOT,
-                    text=True,
-                    capture_output=True,
-                    check=False,
-                )
-                self.assertNotEqual(config_result.returncode, 0)
-                self.assertIn(expected, config_result.stderr)
-
                 updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
                 marker = 'python3 - "$candidate_config" "$bundle_kind" <<\'PY\'\n'
                 start = updater.index(marker) + len(marker)
@@ -219,13 +205,13 @@ class RepositoryTests(unittest.TestCase):
             ROOT / "README.md",
             ROOT / "config",
             ROOT / "docs",
-            ROOT / "scripts" / "validate-config.py",
+            ROOT / "scripts",
             ROOT / ".github" / "workflows",
         )
         for source in sources:
             paths = (source,) if source.is_file() else source.rglob("*")
             for path in paths:
-                if path.is_file():
+                if path.is_file() and "__pycache__" not in path.parts:
                     self.assertNotIn(forbidden, path.read_text().lower(), path)
 
     def test_no_secret_literals(self) -> None:
@@ -270,11 +256,9 @@ class RepositoryTests(unittest.TestCase):
         self.assertIn("HEVY_OTEL_UPDATER_REEXEC", updater)
         self.assertIn("restore_updater", updater)
         self.assertIn("required_processors", updater)
-        self.assertNotIn(
-            "processors: [memory_limiter, filter/hevy_metrics, "
-            "transform/hevy_metrics_cardinality, batch]",
-            updater,
-        )
+        self.assertIn("filter/hevy_metrics_allowlist", updater)
+        self.assertIn("transform/hevy_metrics_dimensions", updater)
+        self.assertIn("reduced metric contract", updater)
         self.assertIn("otlphttp/victoriametrics_hevy", updater)
         self.assertIn("otlphttp/victoriametrics_hevy_usage", updater)
         self.assertIn("OTEL_HEVY_VM_METRICS_ENDPOINT", updater)

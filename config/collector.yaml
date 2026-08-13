@@ -81,18 +81,24 @@ processors:
     metrics:
       metric:
         - 'resource.attributes["service.name"] != "hevy-mcp"'
-  transform/hevy_metrics_cardinality:
+  filter/hevy_metrics_allowlist:
+    error_mode: ignore
+    metrics:
+      metric:
+        - 'name != "hevy.api.calls"'
+        - 'name != "mcp.tool.invocations"'
+        - 'name != "mcp.tool.outcomes"'
+        - 'name != "mcp.tool.errors"'
+        - 'name != "mcp.stdio.parse_errors"'
+  transform/hevy_metrics_dimensions:
     error_mode: ignore
     metric_statements:
+      - context: resource
+        statements:
+          - 'keep_keys(resource.attributes, ["service.name"])'
       - context: datapoint
         statements:
-          - 'delete_key(attributes, "mcp.tool.result.has_structured_content") where metric.name == "mcp.tool.duration_ms"'
-          - 'delete_key(attributes, "mcp.tool.result.content_count_bucket") where metric.name == "mcp.tool.duration_ms"'
-          - 'delete_key(attributes, "mcp.tool.result.item_count_bucket") where metric.name == "mcp.tool.duration_ms"'
-          - 'delete_key(attributes, "mcp.tool.result.exercise_count_bucket") where metric.name == "mcp.tool.duration_ms"'
-          - 'delete_key(attributes, "mcp.tool.result.set_count_bucket") where metric.name == "mcp.tool.duration_ms"'
-          - 'delete_key(attributes, "error_category") where metric.name == "hevy.api.duration_ms"'
-          - 'delete_key(attributes, "error_code") where metric.name == "hevy.api.duration_ms"'
+          - 'keep_keys(attributes, ["tool_name", "hevy.feature", "mcp.tool.operation", "outcome", "status_code"])'
   transform/hevy_usage_resource_cardinality:
     error_mode: ignore
     metric_statements:
@@ -321,7 +327,7 @@ service:
       exporters: [otlphttp/loki]
     metrics/hevy_victoriametrics:
       receivers: [otlp]
-      processors: [memory_limiter, filter/hevy_metrics, transform/hevy_metrics_cardinality, batch]
+      processors: [memory_limiter, filter/hevy_metrics, filter/hevy_metrics_allowlist, transform/hevy_metrics_dimensions, batch]
       exporters: [otlphttp/victoriametrics_hevy]
     metrics/hevy_usage:
       receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]
