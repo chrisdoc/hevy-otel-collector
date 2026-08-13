@@ -68,11 +68,7 @@ class RepositoryTests(unittest.TestCase):
             "receivers: [span_metrics/user_activity, span_metrics/tool_usage, span_metrics/worker_requests]",
             "default: unknown",
             'context: datapoint',
-            'name != "hevy.api.calls"',
-            'name != "mcp.tool.invocations"',
-            'name != "mcp.tool.outcomes"',
-            'name != "mcp.tool.errors"',
-            'name != "mcp.stdio.parse_errors"',
+            'name != "hevy.api.calls" and name != "mcp.tool.invocations" and name != "mcp.tool.outcomes" and name != "mcp.tool.errors" and name != "mcp.stdio.parse_errors"',
             'keep_keys(resource.attributes, ["service.name"])',
             'keep_keys(attributes, ["tool_name", "hevy.feature", "mcp.tool.operation", "outcome", "status_code"])',
         ):
