@@ -2,6 +2,11 @@
 
 ## 1.7.2
 
+- Add `scripts/backfill-usage.sh`: backfill API-usage events from Tempo for
+  the last N days. Historical traces predate `hevy.api_key_hash`, so identity
+  is `user.hash` (account level) and backfilled keys are emitted as
+  `backfill:<user.hash>`; anonymous spans are excluded.
+
 - Revert sink compression: the file exporter's zstd option is message-level
   framing behind the alpha exporter.file.nativeCompression feature gate and is
   not NDJSON-compatible. The sink writes plain OTLP JSON lines; compression
