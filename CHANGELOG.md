@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.7.1
+
+- Let the API-usage file sink create its own directory at startup
+  (`create_directory: true`), so activation needs no out-of-band `mkdir` on
+  the Collector host.
+
 ## 1.7.0
 
 - Route authenticated API-key spans into an independent `traces/hevy_api_usage`
