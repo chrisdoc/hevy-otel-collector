@@ -37,6 +37,12 @@ class RepositoryTests(unittest.TestCase):
             "filter/hevy_metrics_allowlist",
             "transform/hevy_metrics_dimensions",
             "transform/hevy_usage_resource_cardinality",
+            "transform/hevy_api_usage_trim",
+            "file/hevy_api_usage:",
+            "traces/hevy_api_usage:",
+            'span.attributes["hevy.api_key_hash"] != nil',
+            "pipelines: [traces/hevy_api_usage]",
+            "exporters: [file/hevy_api_usage]",
             "routing/hevy_usage:",
             "routing/hevy_usage_node:",
             "span_metrics/user_activity:",
@@ -73,6 +79,86 @@ class RepositoryTests(unittest.TestCase):
             'keep_keys(attributes, ["tool_name", "hevy.feature", "mcp.tool.operation", "outcome", "status_code"])',
         ):
             self.assertIn(required, config)
+
+    def test_api_usage_events_are_independent_and_bounded(self) -> None:
+        config = (ROOT / "config/collector.yaml").read_text()
+        worker_start = config.index("  routing/hevy_usage:\n")
+        node_start = config.index("  routing/hevy_usage_node:\n", worker_start)
+        worker_route = config[worker_start:node_start]
+        entries = worker_route.split("- condition:")[1:]
+        api_entries = [entry for entry in entries if 'span.attributes["hevy.api_key_hash"] != nil' in entry]
+        self.assertEqual(len(api_entries), 1)
+        api_entry = api_entries[0]
+        for required in (
+            'resource.attributes["cloud.provider"] == "cloudflare"',
+            "SPAN_KIND_SERVER",
+            "pipelines: [traces/hevy_api_usage]",
+        ):
+            self.assertIn(required, api_entry)
+        self.assertNotIn('span.attributes["mcp.transport"]', api_entry)
+        for entry in entries:
+            self.assertNotIn("traces/hevy_api_usage", entry.replace(api_entry, ""))
+
+        api_pipeline = config[
+            config.index("    traces/hevy_api_usage:"):config.index("    logs:")
+        ]
+        self.assertIn("receivers: [routing/hevy_usage]", api_pipeline)
+        self.assertIn(
+            "processors: [memory_limiter, transform/hevy_api_usage_trim, batch]",
+            api_pipeline,
+        )
+        self.assertIn("exporters: [file/hevy_api_usage]", api_pipeline)
+        self.assertNotIn("span_metrics/", api_pipeline)
+        self.assertNotIn("otlp/", api_pipeline)
+
+        file_start = config.index("  file/hevy_api_usage:\n")
+        file_block = config[file_start:config.index("\nservice:", file_start)]
+        self.assertIn("path: /var/lib/otelcol-contrib/api_usage/api_usage.json", file_block)
+        self.assertIn("max_megabytes: 100", file_block)
+        self.assertIn("max_days: 90", file_block)
+        self.assertNotIn("sending_queue", file_block)
+        self.assertNotIn("storage:", file_block)
+
+        # API-key identities never become VictoriaMetrics dimensions.
+        self.assertNotIn("hevy.api_key_hash", config[config.index("  span_metrics/user_activity:"):config.index("\nexporters:\n")])
+
+    def test_updater_rejects_api_usage_route_and_sink_removal(self) -> None:
+        config = (ROOT / "config/collector.yaml").read_text()
+        worker_route_start = config.index("  routing/hevy_usage:\n")
+        node_start = config.index("  routing/hevy_usage_node:\n", worker_route_start)
+        worker_route = config[worker_route_start:node_start]
+        api_index = worker_route.index('span.attributes["hevy.api_key_hash"] != nil')
+        entry_start = worker_route.rindex("      - condition:", 0, api_index)
+        api_entry = worker_route[entry_start:]
+        no_route = config[:worker_route_start] + worker_route[:entry_start] + config[node_start:]
+        no_sink = config.replace(
+            "exporters: [file/hevy_api_usage]",
+            "exporters: [span_metrics/worker_requests]",
+            1,
+        )
+        for mutated, expected in (
+            (no_route, "Worker usage routing must route authenticated API-key spans"),
+            (no_sink, "API-key usage pipeline must trim fields and export to the file sink"),
+        ):
+            with self.subTest(expected=expected), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                candidate = root / "collector.yaml"
+                candidate.write_text(mutated)
+                updater = (ROOT / "scripts/hevy-otel-collector-update").read_text()
+                marker = 'python3 - "$candidate_config" "$bundle_kind" <<\'PY\'\n'
+                start = updater.index(marker) + len(marker)
+                end = updater.index("\nPY\n", start)
+                policy = root / "policy.py"
+                policy.write_text(updater[start:end])
+                policy_result = subprocess.run(
+                    ["python3", str(policy), str(candidate), "current"],
+                    cwd=ROOT,
+                    text=True,
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(policy_result.returncode, 0)
+                self.assertIn(expected, policy_result.stderr)
 
     def test_node_stdio_usage_is_separate_and_has_no_worker_location_route(self) -> None:
         config = (ROOT / "config/collector.yaml").read_text()

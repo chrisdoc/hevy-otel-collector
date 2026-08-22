@@ -110,6 +110,11 @@ processors:
           - 'delete_key(resource.attributes, "service.version")'
           - 'delete_key(resource.attributes, "telemetry.sdk.language")'
           - 'delete_key(resource.attributes, "telemetry.sdk.name")'
+  transform/hevy_api_usage_trim:
+    error_mode: ignore
+    trace_statements:
+      - 'keep_keys(resource.attributes, ["service.name"])'
+      - 'keep_keys(span.attributes, ["hevy.api_key_hash", "user.hash", "http.request.method", "url.path", "mcp.tool.name", "error.type"])'
 connectors:
   routing/hevy_usage:
     error_mode: ignore
@@ -142,6 +147,12 @@ connectors:
           and span.kind == SPAN_KIND_SERVER
         action: copy
         pipelines: [traces/hevy_worker_requests]
+      - condition: >-
+          resource.attributes["cloud.provider"] == "cloudflare"
+          and span.attributes["hevy.api_key_hash"] != nil
+          and span.kind == SPAN_KIND_SERVER
+        action: copy
+        pipelines: [traces/hevy_api_usage]
 
   routing/hevy_usage_node:
     error_mode: ignore
@@ -288,6 +299,13 @@ exporters:
       num_consumers: 2
       queue_size: 5000
       storage: file_storage/victoriametrics_usage
+  file/hevy_api_usage:
+    path: /var/lib/otelcol-contrib/api_usage/api_usage.json
+    flush_interval: 5s
+    rotation:
+      max_megabytes: 100
+      max_days: 90
+      max_backups: 10
 
 service:
   extensions:
@@ -317,6 +335,10 @@ service:
       receivers: [routing/hevy_usage]
       processors: [memory_limiter, batch]
       exporters: [span_metrics/worker_requests]
+    traces/hevy_api_usage:
+      receivers: [routing/hevy_usage]
+      processors: [memory_limiter, transform/hevy_api_usage_trim, batch]
+      exporters: [file/hevy_api_usage]
     logs:
       receivers: [syslog, otlp]
       processors: [memory_limiter, resource/router, batch]
