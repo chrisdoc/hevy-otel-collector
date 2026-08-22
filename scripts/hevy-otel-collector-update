@@ -490,7 +490,7 @@ if enforce_usage:
     if "transform/hevy_api_usage_trim" not in api_pipeline or "exporters: [file/hevy_api_usage]" not in api_pipeline:
         raise SystemExit("API-key usage pipeline must trim fields and export to the file sink")
     file_sink_block = exporter_blocks.get("file/hevy_api_usage", [])
-    if not re.search(r"^    max_days:\s*\d+", "\n".join(file_sink_block), re.MULTILINE):
+    if not re.search(r"^\s*max_days:\s*\d+", "\n".join(file_sink_block), re.MULTILINE):
         raise SystemExit("API-key usage file sink must enforce a bounded retention window")
     transform_start = text.find("  transform/cloudflare_worker_resource:\n")
     transform_end = text.find("  transform/normalize_mcp_transport:\n", transform_start)
