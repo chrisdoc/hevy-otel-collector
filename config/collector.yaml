@@ -302,6 +302,7 @@ exporters:
   file/hevy_api_usage:
     path: /var/lib/otelcol-contrib/api_usage/api_usage.json.zst
     compression: zstd
+    create_directory: true
     flush_interval: 5s
     rotation:
       max_megabytes: 100

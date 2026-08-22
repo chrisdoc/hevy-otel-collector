@@ -115,6 +115,7 @@ class RepositoryTests(unittest.TestCase):
         file_block = config[file_start:config.index("\nservice:", file_start)]
         self.assertIn("path: /var/lib/otelcol-contrib/api_usage/api_usage.json.zst", file_block)
         self.assertIn("compression: zstd", file_block)
+        self.assertIn("create_directory: true", file_block)
         self.assertIn("max_megabytes: 100", file_block)
         self.assertIn("max_days: 90", file_block)
         self.assertNotIn("sending_queue", file_block)
