@@ -98,7 +98,7 @@ def otlp_line(span, user_hash):
 
 written = []
 for offset in range(1, days + 1):
-    day = datetime.date.today() - datetime.timedelta(days=offset)
+    day = datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=offset)
     start = int(datetime.datetime(day.year, day.month, day.day, tzinfo=datetime.timezone.utc).timestamp())
     seen, lines = set(), []
     for span in sorted(spans_of(start, start + 86400), key=lambda s: int(s["startTimeUnixNano"])):
