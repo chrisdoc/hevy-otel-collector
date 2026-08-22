@@ -1,15 +1,15 @@
 -- API-key usage analytics over the Collector's file sink.
 --
--- The Collector writes one OTLP JSON line per batch to
--- /var/lib/otelcol-contrib/api_usage/api_usage.json (rotated files keep the
--- api_usage*.json glob). DuckDB reads that NDJSON directly; materialized
--- Parquet with daily partitions is produced only on demand (see end of file),
--- so the Collector never touches DuckDB and no raw API key ever leaves the
--- Collector host.
+-- The Collector writes one zstd-compressed OTLP JSON line per batch to
+-- /var/lib/otelcol-contrib/api_usage/api_usage.json.zst (rotated files keep
+-- the api_usage*.zst glob). DuckDB reads that NDJSON directly; Parquet with
+-- daily partitions is the primary long-term store, materialized daily by
+-- scripts/hevy-usage-materialize.sh, so the Collector never touches DuckDB
+-- and no raw API key ever leaves the Collector host.
 --
 -- Usage: duckdb < usage.sql
 -- The file sink glob and materialization root can be overridden:
---   duckdb -c "set variable usage_glob='/var/lib/otelcol-contrib/api_usage/api_usage*.json'"
+--   duckdb -c "set variable usage_glob='/var/lib/otelcol-contrib/api_usage/api_usage*.zst'"
 --   duckdb -c "set variable usage_materialize='/var/lib/hevy-analytics/usage'"
 
 -- One row per traced span that reached the API-key usage route.
@@ -77,14 +77,15 @@ FROM api_usage_events
 GROUP BY ALL
 ORDER BY date, requests DESC;
 
--- Optional: materialize the daily dataset as daily-partitioned Parquet
--- (plan section 5). Run after each UTC day completes:
+-- Optional: materialize a day's active identities as daily-partitioned
+-- Parquet (plan section 5). Prefer scripts/hevy-usage-materialize.sh, which
+-- runs this after each UTC day completes with zstd default compression:
 --   COPY (
 --       SELECT date, api_key_hash, user_hash
 --       FROM daily_api_usage
---       WHERE date = current_date - INTERVAL 1 DAY
+--       WHERE date = DATE '2026-08-22'
 --   ) TO '/var/lib/hevy-analytics/usage'
 --     (FORMAT PARQUET, PARTITION_BY date, OVERWRITE_OR_IGNORE);
--- Query it the same way: SELECT * FROM read_parquet('/var/lib/hevy-analytics/usage/**');
+-- Query the store: SELECT * FROM read_parquet('/var/lib/hevy-analytics/usage/**');
 -- Retention: raw sink files 90 days (Collector rotation), materialized
 -- partitions 12-24 months, monthly aggregates kept indefinitely.

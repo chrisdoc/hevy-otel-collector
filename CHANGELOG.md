@@ -3,13 +3,13 @@
 ## 1.7.0
 
 - Route authenticated API-key spans into an independent `traces/hevy_api_usage`
-  pipeline that trims to analytics fields and writes NDJSON usage events to a
-  rotated, 90-day-retained file sink.
+  pipeline that trims to analytics fields and writes zstd-compressed NDJSON
+  usage events to a rotated, 90-day-retained file sink.
 - Keep Tempo/Honeycomb traces and VictoriaMetrics usage metrics unchanged;
   API-key identities never become metric dimensions.
 - Add DuckDB views and a self-check for daily, weekly, and monthly active
-  API keys over the sink files, with on-demand daily-partitioned Parquet
-  materialization.
+  API keys over the sink files, plus a daily materializer that partitions
+  each UTC day into zstd Parquet for the long-term store.
 
 ## 1.6.1
 

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Self-check for analytics/usage.sql. Generates a synthetic OTLP batch,
-# runs the usage views, and asserts the resulting DAU/WAU/MAU numbers.
-# Skips silently when duckdb is not installed.
+# Self-check for analytics/usage.sql and scripts/hevy-usage-materialize.sh.
+# Generates a synthetic OTLP batch, runs the usage views, materializes
+# daily-partitioned Parquet, and asserts the resulting DAU/WAU/MAU numbers.
+# Skips silently when duckdb is missing.
 set -euo pipefail
 command -v duckdb >/dev/null 2>&1 || { echo "duckdb not installed; skipping"; exit 0; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -40,13 +41,25 @@ payload = {"resourceSpans": [{"resource": {"attributes": [attr("service.name", "
 with open(sys.argv[1], "w") as handle:
     handle.write(json.dumps(payload) + "\n")
 PY
+# The Collector writes the same NDJSON through zstd; verify DuckDB decodes the
+# sink format when the zstd binary is available.
+if command -v zstd >/dev/null 2>&1; then
+    zstd -q -f -o "$DIR/probe.json.zst" "$DIR/api_usage.json"
+fi
 duckdb -csv <<SQL > "$DIR/out.csv"
-set variable usage_glob='$DIR/api_usage*.json';
+set variable usage_glob='$DIR/api_usage*.json*';
 .read $ROOT/analytics/usage.sql
 SELECT date, dau, wau, mau, new_keys FROM api_usage_kpis ORDER BY date;
 SELECT count(*), count(DISTINCT api_key_hash) FROM daily_api_usage WHERE date = DATE '2026-08-22';
 SQL
+[ ! -f "$DIR/probe.json.zst" ] || duckdb -csv -c "SELECT count(*) FROM read_ndjson_auto('$DIR/probe.json.zst');" > "$DIR/probe.csv"
 grep -q "^2026-08-22,2,2,2,2$" "$DIR/out.csv"
 grep -q "^2026-08-23,1,3,3,1$" "$DIR/out.csv"
 grep -q "^2,2$" "$DIR/out.csv"
+[ ! -f "$DIR/probe.csv" ] || grep -q "^1$" "$DIR/probe.csv"
+HEVY_USAGE_SINK_GLOB="$DIR/api_usage*.json*" \
+HEVY_USAGE_MATERIALIZE="$DIR/partitions" \
+    "$ROOT/scripts/hevy-usage-materialize.sh" 2026-08-22 >/dev/null
+duckdb -csv -c "SELECT date, count(*) FROM read_parquet('$DIR/partitions/**') GROUP BY date ORDER BY date;" > "$DIR/parquet.csv"
+grep -q "^2026-08-22,2$" "$DIR/parquet.csv"
 echo "usage analytics self-check: ok"
