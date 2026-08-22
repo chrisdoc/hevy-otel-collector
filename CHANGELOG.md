@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.3
+
+- Package the release with the backfill tooling commit (config unchanged from
+  1.7.2).
+
 ## 1.7.2
 
 - Add `scripts/backfill-usage.sh`: backfill API-usage events from Tempo for
