@@ -1,15 +1,20 @@
 -- API-key usage analytics over the Collector's file sink.
 --
--- The Collector writes one zstd-compressed OTLP JSON line per batch to
--- /var/lib/otelcol-contrib/api_usage/api_usage.json.zst (rotated files keep
--- the api_usage*.zst glob). DuckDB reads that NDJSON directly; Parquet with
--- daily partitions is the primary long-term store, materialized daily by
--- scripts/hevy-usage-materialize.sh, so the Collector never touches DuckDB
--- and no raw API key ever leaves the Collector host.
+-- The Collector writes one plain OTLP JSON line per batch to
+-- /var/lib/otelcol-contrib/api_usage/api_usage.json (rotated files keep
+-- the api_usage*.json glob). DuckDB reads that NDJSON directly; Parquet
+-- with daily partitions is the primary long-term store, materialized daily
+-- by scripts/hevy-usage-materialize.sh, so the Collector never touches
+-- DuckDB and no raw API key ever leaves the Collector host.
+--
+-- Note: the file exporter's `compression: zstd` option is message-level
+-- framing behind the alpha exporter.file.nativeCompression feature gate and
+-- is not NDJSON-compatible, so the sink stays uncompressed; compression
+-- lives in the zstd Parquet store.
 --
 -- Usage: duckdb < usage.sql
 -- The file sink glob and materialization root can be overridden:
---   duckdb -c "set variable usage_glob='/var/lib/otelcol-contrib/api_usage/api_usage*.zst'"
+--   duckdb -c "set variable usage_glob='/var/lib/otelcol-contrib/api_usage/api_usage*.json'"
 --   duckdb -c "set variable usage_materialize='/var/lib/hevy-analytics/usage'"
 
 -- One row per traced span that reached the API-key usage route.

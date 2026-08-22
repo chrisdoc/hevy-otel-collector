@@ -70,16 +70,21 @@ connector copies Cloudflare server spans that carry it into the
 `traces/hevy_api_usage` pipeline. The raw API key never enters telemetry;
 `user.hash` is retained alongside so account-level and key-level activity stay
 distinguishable. The pipeline trims resource and span attributes to the fields
-needed for analytics and writes one zstd-compressed NDJSON batch line per
-export to `/var/lib/otelcol-contrib/api_usage/api_usage.json.zst` through the
-`file` exporter. Rotation bounds the raw dataset to 100 MB per file with 10
-backups and 90 days of retention. Tempo and Honeycomb keep receiving complete
-traces unchanged; API-key usage events are persisted independently and never
-become VictoriaMetrics dimensions, so DAU/MAU counting does not add
-high-cardinality series.
+needed for analytics and writes one OTLP JSON line per batch to
+`/var/lib/otelcol-contrib/api_usage/api_usage.json` through the `file`
+exporter, which creates the directory itself at startup. Rotation bounds the
+raw dataset to 100 MB per file with 10 backups and 90 days of retention.
+Tempo and Honeycomb keep receiving complete traces unchanged; API-key usage
+events are persisted independently and never become VictoriaMetrics
+dimensions, so DAU/MAU counting does not add high-cardinality series.
+
+The file exporter's `compression: zstd` option is message-level framing
+behind the alpha `exporter.file.nativeCompression` feature gate and is not
+NDJSON-compatible, so the sink stays uncompressed; compression lives in the
+materialized store.
 
 DuckDB is not part of the Collector. `analytics/usage.sql` reads the sink's
-zstd NDJSON files directly (`api_usage*.zst` glob), unnests them into one
+NDJSON files directly (`api_usage*.json` glob), unnests them into one
 `api_usage_events` row per span, and derives `daily_api_usage` (one record per
 UTC date and API key), `api_usage_kpis` (DAU, WAU = trailing 7 days, MAU =
 trailing 30 days, DAU/MAU ratio, new and returning keys, and account-level

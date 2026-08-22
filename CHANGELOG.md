@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.7.2
+
+- Revert sink compression: the file exporter's zstd option is message-level
+  framing behind the alpha exporter.file.nativeCompression feature gate and is
+  not NDJSON-compatible. The sink writes plain OTLP JSON lines; compression
+  lives in the zstd Parquet store.
+
 ## 1.7.1
 
 - Let the API-usage file sink create its own directory at startup

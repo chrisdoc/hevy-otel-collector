@@ -14,7 +14,7 @@ set -euo pipefail
 command -v duckdb >/dev/null 2>&1 || { echo "duckdb not installed" >&2; exit 1; }
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DATE="${1:-$(date -u -d yesterday +%F 2>/dev/null || date -u -v-1d +%F)}"
-SINK_GLOB="${HEVY_USAGE_SINK_GLOB:-/var/lib/otelcol-contrib/api_usage/api_usage*.zst}"
+SINK_GLOB="${HEVY_USAGE_SINK_GLOB:-/var/lib/otelcol-contrib/api_usage/api_usage*.json}"
 MATERIALIZE="${HEVY_USAGE_MATERIALIZE:-/var/lib/hevy-analytics/usage}"
 USAGE_SQL="${HEVY_USAGE_SQL:-$ROOT/analytics/usage.sql}"
 duckdb <<SQL

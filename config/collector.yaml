@@ -300,8 +300,7 @@ exporters:
       queue_size: 5000
       storage: file_storage/victoriametrics_usage
   file/hevy_api_usage:
-    path: /var/lib/otelcol-contrib/api_usage/api_usage.json.zst
-    compression: zstd
+    path: /var/lib/otelcol-contrib/api_usage/api_usage.json
     create_directory: true
     flush_interval: 5s
     rotation:
